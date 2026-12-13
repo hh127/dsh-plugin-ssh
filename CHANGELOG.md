@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 — 2026-12-14
+
+### 新增
+- **控制台保存登录密码**：主机配置表单新增「登录密码」，密码加密保存到 `~/.dsh/ssh/secrets.json`，`hosts.yaml` 里不会出现密码；编辑已有密码的主机会显示提示并可勾选「清除已保存密码」。加密优先交给系统密钥库（Windows DPAPI / macOS Keychain / Linux libsecret），不可用时回退 AES-256-GCM，密钥文件 `secrets.key`（0600）与密文分开存放；`secrets.json` 损坏时自动备份为 `secrets.json.corrupt-<时间戳>` 并从空开始。
+- 主机配置表新增「认证」列：按 密码 / 私钥 / 环境变量 / 未配置 标出每台主机的实际凭据来源，未配置的主机标红。
+- 凭据优先级明确为 `keyPath` → 控制台保存的密码 → `passwordEnv`；认证被服务器拒绝时返回 `SSH_AUTH_FAILED`，提示去「主机配置」改密码。
+- 主机改名时密码跟随别名迁移，删除主机时同步删除；手改 `hosts.yaml` 删掉的主机，其残留密码在下次保存时清理（`SecretStore.retain`）。
+- 新增 `test/secrets.mjs`（38 项）：加密落盘、密钥库回退、改名/删除/清理、损坏恢复与并发写；`config-store` / `client-smoke` / `e2e` 增补密码断言，假 SSH 服务器新增 `--password` 参数以验证真实密码握手（错密码必须失败）。
+
+### 变更
+- 版本 `1.0.0` → `1.1.0`。
+
 ## 1.0.0 — 2026-12-13
 
 首个公开发布版本（GitHub）。

@@ -266,6 +266,8 @@ check('configured page lists every configured host', configuredText.includes('na
 check('configured page marks the default host', configuredText.includes('默认'), configuredText.slice(0, 200))
 check('configured page shows the backup hint', configuredText.includes('.bak'), configuredText.slice(0, 200))
 check('configured page repeats the agent tool hint', /ssh_docker/.test(configuredText), configuredText.slice(0, 200))
+check('configured page labels the auth column', configuredText.includes('认证'), configuredText.slice(0, 240))
+check('configured page badges a key-only host', configuredText.includes('私钥'), configuredText.slice(0, 240))
 check('configured page shows the host key panel', configuredText.includes('主机密钥') && configuredText.includes('SHA256:AAAABBBBCCCCD'), configuredText.slice(0, 240))
 check('configured page offers forgetting a key', configuredText.includes('遗忘密钥'), configuredText.slice(0, 240))
 check('configured page lists recent mutations', configuredText.includes('最近变更') && configuredText.includes('docker compose restart'), configuredText.slice(0, 240))

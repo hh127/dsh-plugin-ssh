@@ -157,6 +157,35 @@ await Promise.all([
 const raced = (await store.load(true)).hosts.map((entry) => entry.alias)
 check('racing saves keep both hosts', raced.includes('race-a') && raced.includes('race-b'), raced)
 
+// ------------------------------------------------------- saved passwords
+// The form can store a login password; it must land in the encrypted sidecar,
+// never in hosts.yaml, and it must follow the host on rename and delete.
+await store.upsertHost(host({ alias: 'pw-host', keyPath: '', password: 'hunter2' }))
+let described = await store.describe()
+const pwRow = described.hosts.find((entry) => entry.alias === 'pw-host')
+check('upsert records a saved password', pwRow?.hasPassword === true, pwRow)
+check('describe never returns the password itself', JSON.stringify(described).includes('hunter2') === false)
+check('describe reports where the secrets live', typeof described.secretPath === 'string' && described.secretPath.endsWith('secrets.json'), described.secretPath)
+check('the secret sidecar decrypts the password', (await store.secrets.get('pw-host')) === 'hunter2')
+check('hosts.yaml stays free of the password', (await readFile(store.configPath, 'utf8')).includes('hunter2') === false)
+
+await store.upsertHost({ ...hostToRow((await store.load(true)).hosts.find((entry) => entry.alias === 'pw-host')), password: '' })
+check('an empty password keeps the stored one', (await store.secrets.get('pw-host')) === 'hunter2')
+check('an empty password keeps hasPassword', (await store.describe()).hosts.find((entry) => entry.alias === 'pw-host')?.hasPassword === true)
+
+await store.upsertHost({ ...hostToRow((await store.load(true)).hosts.find((entry) => entry.alias === 'pw-host')), clearPassword: true })
+check('clearPassword drops the stored password', (await store.secrets.get('pw-host')) === undefined)
+check('clearPassword clears hasPassword', (await store.describe()).hosts.find((entry) => entry.alias === 'pw-host')?.hasPassword === false)
+await expectConfigError('rejects an over-long password', () => store.upsertHost(host({ alias: 'pw-host', password: 'x'.repeat(4097) })))
+
+await store.upsertHost(host({ alias: 'pw-host', keyPath: '', password: 'keep-me' }))
+await store.upsertHost({ ...hostToRow((await store.load(true)).hosts.find((entry) => entry.alias === 'pw-host')), alias: 'pw-renamed' }, 'pw-host')
+check('rename carries the password to the new alias', (await store.secrets.get('pw-renamed')) === 'keep-me' && (await store.secrets.get('pw-host')) === undefined)
+check('rename keeps the console flag in sync', (await store.describe()).hosts.find((entry) => entry.alias === 'pw-renamed')?.hasPassword === true)
+
+await store.removeHost('pw-renamed')
+check('delete removes the stored password', (await store.secrets.get('pw-renamed')) === undefined)
+
 await removeDir(home, { recursive: true, force: true })
 console.log('')
 console.log(`${pass}/${pass + fail} config store checks passed`)

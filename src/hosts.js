@@ -2,16 +2,18 @@
  * Host configuration (`hosts.yaml`), selection state and the on-disk layout
  * under `~/.dsh/ssh/`.
  *
- * Secrets never live in this file: a password travels as the NAME of an
- * environment variable (`passwordEnv`) and a key as a path (`keyPath`), so the
- * configuration, the profile cache, the history log and every model prompt stay
- * free of credentials.
+ * Secrets never live in this file: a key travels as a path (`keyPath`), a
+ * password as the NAME of an environment variable (`passwordEnv`), or — when the
+ * user saves one in the console — as an encrypted entry in `secrets.json` keyed
+ * by alias. The configuration, the profile cache, the history log and every
+ * model prompt stay free of credentials.
  * @module dsh-plugin-ssh/src/hosts
  */
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { MAX_PASSWORD_LENGTH, SecretStore } from './secrets.js'
 import { ConfigError, contentStamp, expandHome, parseConfigDocument, readTextIfPresent, withFileLock, writeJsonAtomic, writeTextAtomic } from './util.js'
 
 /** Default SSH port. */
@@ -172,7 +174,7 @@ export function serializeHostsDocument(document) {
  */
 export class HostStore {
   /**
-   * @param {{homeDir?: string}} [options] - `homeDir` overrides `$DSH_HOME`.
+   * @param {{homeDir?: string, secrets?: SecretStore, logger?: {warn: Function}}} [options] - `homeDir` overrides `$DSH_HOME`.
    */
   constructor(options = {}) {
     const dshHome = options.homeDir ?? process.env.DSH_HOME ?? join(homedir(), '.dsh')
@@ -190,6 +192,8 @@ export class HostStore {
     this.logsDir = join(this.root, 'logs')
     /** Serializes read-modify-write cycles across processes. */
     this.lockPath = join(this.root, 'hosts.lock')
+    /** Encrypted passwords typed into the console (never in `hosts.yaml`). */
+    this.secrets = options.secrets ?? new SecretStore({ file: join(this.root, 'secrets.json'), logger: options.logger })
     /** @type {{hosts: object[], byAlias: Map<string, object>, defaultHost?: string, source: string, document: Record<string, unknown>, format: string, stamp: string} | undefined} */
     this.loaded = undefined
     /** @type {{selected?: string} | undefined} */
@@ -395,17 +399,22 @@ export class HostStore {
 
   /**
    * Editable view of the configuration, for the console form.
-   * @returns {Promise<{configPath: string, source: string, format: string, stamp: string, defaultHost?: string, hosts: Record<string, unknown>[]}>} editable view.
+   * @returns {Promise<{configPath: string, secretPath: string, secretBackend: string, source: string, format: string, stamp: string, defaultHost?: string, hosts: Record<string, unknown>[]}>} editable view.
    */
   async describe() {
     const configuration = await this.load(true)
+    const [stored, secrets] = await Promise.all([this.secrets.list(), this.secrets.describe()])
+    const withPassword = new Set(stored)
     return {
       configPath: this.configPath,
+      secretPath: secrets.path,
+      secretBackend: secrets.backend,
       source: configuration.source,
       format: configuration.format,
       stamp: configuration.stamp,
       defaultHost: configuration.defaultHost,
-      hosts: configuration.hosts.map(hostToRow),
+      // `hasPassword` is the only trace of a saved password the API exposes.
+      hosts: configuration.hosts.map(host => ({ ...hostToRow(host), hasPassword: withPassword.has(host.alias) })),
     }
   }
 
@@ -421,7 +430,12 @@ export class HostStore {
    * @returns {Promise<{backup?: string, configPath: string}>} the saved paths.
    */
   async saveHosts(hosts, patch = {}, options = {}) {
-    return withFileLock(this.lockPath, () => this.#writeHosts(hosts, patch, options))
+    return withFileLock(this.lockPath, async () => {
+      const saved = await this.#writeHosts(hosts, patch, options)
+      // A raw YAML edit that drops a host must drop its password too.
+      await this.secrets.retain(hosts.map(host => host.alias))
+      return saved
+    })
   }
 
   /**
@@ -482,6 +496,12 @@ export class HostStore {
       if (hosts.some(host => host.alias === alias && host.alias !== replacing)) {
         throw new ConfigError(`别名 "${alias}" 已被其他主机占用`)
       }
+      // Validated before any file is touched: a rejected form must not leave
+      // hosts.yaml updated while the password stayed unsaved.
+      const password = typeof input?.password === 'string' ? input.password : undefined
+      if (password !== undefined && password.length > MAX_PASSWORD_LENGTH) {
+        throw new ConfigError(`密码过长（最多 ${MAX_PASSWORD_LENGTH} 个字符）`)
+      }
       const row = normalizeHost(undefined, { ...input, alias }, 0, '主机表单')
       const previous = index >= 0 ? hosts[index] : undefined
       if (index >= 0) hosts[index] = row
@@ -499,6 +519,13 @@ export class HostStore {
           await rm(this.profilePath(previous.alias), { force: true })
         }
         if (this.state?.selected === previous.alias) await this.select(alias)
+      }
+      if (renamed) await this.secrets.rename(previous.alias, alias)
+      // An empty field means "keep what is stored"; only a value replaces it.
+      if (password !== undefined && password !== '') {
+        await this.secrets.set(alias, password)
+      } else if (input?.clearPassword === true) {
+        await this.secrets.remove(alias)
       }
       return row
     })
@@ -521,6 +548,7 @@ export class HostStore {
         { expectStamp: options.expectStamp },
       )
       await rm(this.profilePath(alias), { force: true })
+      await this.secrets.remove(alias)
       let selected
       if (this.state?.selected === alias) {
         const next = hosts[0]?.alias

@@ -6,7 +6,7 @@
  * enough to exercise the real ssh2 client paths (channel multiplexing, exec
  * capture, streaming transfers, profile probes) without a remote machine.
  *
- * Usage: node test/fake-ssh-server.mjs --port 2222 --key test/host_key --root <dir>
+ * Usage: node test/fake-ssh-server.mjs --port 2222 --key test/host_key --root <dir> [--password <secret>]
  * Prints `READY <port>` on stdout once listening.
  */
 import ssh2 from 'ssh2'
@@ -25,6 +25,13 @@ const port = Number(arg('port', '2222'))
 const keyPath = arg('key', 'test/host_key')
 const root = path.resolve(arg('root', 'test/.sftp-root'))
 fs.mkdirSync(root, { recursive: true })
+
+/**
+ * When set, password authentication only succeeds with this exact value and the
+ * keyless "none" probe is rejected, so a test can prove the client really sent
+ * the stored password. Public key auth keeps working for the other hosts.
+ */
+const requiredPassword = arg('password', undefined)
 
 /** Map a remote path onto the sandbox root. */
 function mapPath(remote) {
@@ -194,6 +201,11 @@ function handleSftp(sftp) {
 const { Server } = ssh2
 const server = new Server({ hostKeys: [fs.readFileSync(keyPath)] }, (client) => {
   client.on('authentication', (ctx) => {
+    if (requiredPassword !== undefined) {
+      if (ctx.method === 'publickey') return ctx.accept()
+      if (ctx.method === 'password' && ctx.password === requiredPassword) return ctx.accept()
+      return ctx.reject(['password', 'publickey'])
+    }
     if (ctx.method === 'password' || ctx.method === 'publickey' || ctx.method === 'none') ctx.accept()
     else ctx.reject(['password', 'publickey'])
   })

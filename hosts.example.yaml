@@ -5,7 +5,9 @@
 #   B. 可视化：打开侧边栏 SSH 面板 →「主机配置」→「+ 添加主机」，表单保存即写入同一份
 #      hosts.yaml（保存前自动备份 hosts.yaml.bak，原子替换，无需重启）。
 #   * 插件只读取这一份文件；缺少时所有工具都会提示 "No hosts configured"。
-#   * 凭证永远不写明文：只写环境变量名（passwordEnv / passphraseEnv）或私钥路径（keyPath）。
+#   * 本文件永远不写明文凭证：只写私钥路径（keyPath）或环境变量名（passwordEnv / passphraseEnv）。
+#   * 登录密码在侧边栏「主机配置」表单里填写；它加密保存在同目录的 secrets.json，
+#     不会写进本文件，API 只回传 hasPassword 标记。
 #   * 私钥文件本身由 ssh-agent / 系统权限保护；插件日志不会打印路径之外的任何凭证内容。
 #
 # 字段说明
@@ -17,7 +19,7 @@
 #   tags                可选。字符串数组或逗号串，仅用于检索/展示。
 #   keyPath             可选。私钥文件路径，支持 ~ 展开；与 passwordEnv 二选一。
 #   passphraseEnv       可选。读取该环境变量作为私钥口令。
-#   passwordEnv         可选。读取该环境变量作为登录密码（不推荐，优先 keyPath）。
+#   passwordEnv         可选。读取该环境变量作为登录密码（不推荐，优先 keyPath 或控制台保存的密码）。
 #   note                可选。人工备注，profile 工具会原样返回给 Agent。
 #   idleTimeoutMinutes  可选。单主机空闲回收时间，覆盖插件级 idleTimeoutMinutes。
 #   hostKeyPolicy       可选。tofu（默认，首次自动记录）/ strict（未信任即拒绝）/ off（不校验）。

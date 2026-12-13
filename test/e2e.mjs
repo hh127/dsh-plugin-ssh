@@ -428,7 +428,28 @@ try {
   }
   check('resume refuses a local file that is ahead', aheadCode === 'SFTP_RESUME_AHEAD', aheadCode)
 
-  // 21. B1: host key verification — strict refuses, tofu trusts, mismatch blocks, off bypasses.
+  // 21. Saved password: a host without keyPath logs in with the password the
+  // console form stored, which is the path the encrypted sidecar exists for.
+  await store.upsertHost({
+    alias: 'fake-password', label: 'Fake Password', host: '127.0.0.1', port: PORT,
+    user: 'testuser', password: 'e2e-password', tags: ['test', 'password'],
+  })
+  check('a password-only host reports hasPassword', (await store.describe()).hosts.find((entry) => entry.alias === 'fake-password')?.hasPassword === true)
+  await expectText('password-only host connects with the saved password',
+    call('ssh_exec', { host: 'fake-password', command: 'echo password-ok' }), 'password-ok')
+  await store.upsertHost({
+    alias: 'fake-password', label: 'Fake Password', host: '127.0.0.1', port: PORT,
+    user: 'testuser', clearPassword: true, tags: ['test', 'password'],
+  })
+  check('clearing the password clears hasPassword', (await store.describe()).hosts.find((entry) => entry.alias === 'fake-password')?.hasPassword === false)
+
+  await store.secrets.set('fake-password', 'wrong-password')
+  await pool.close('fake-password').catch(() => {})
+  let authCode = ''
+  try { await call('ssh_exec', { host: 'fake-password', command: 'true' }) } catch (error) { authCode = String(error?.code ?? error?.message) }
+  check('a wrong saved password fails with SSH_AUTH_FAILED', authCode.includes('SSH_AUTH_FAILED'), authCode)
+
+  // 22. B1: host key verification — strict refuses, tofu trusts, mismatch blocks, off bypasses.
   await pool.closeAll()
   const keyHome = await mkdtemp(join(tmpdir(), 'dsh-ssh-hostkey-'))
   const keyStore = new HostStore({ homeDir: keyHome })

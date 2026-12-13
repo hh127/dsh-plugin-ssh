@@ -105,6 +105,17 @@ window.__ModuleLoader__.load({
       保存主机: 'Save host',
       取消: 'Cancel',
       '保存前自动备份为 hosts.yaml.bak': 'Backed up to hosts.yaml.bak before saving',
+      '认证（私钥优先；也可直接存密码）': 'Auth (key first; a saved password also works)',
+      登录密码: 'Login password',
+      '留空则不修改；保存到本机（加密）': 'Leave blank to keep; stored locally, encrypted',
+      '已保存密码（不回显）。填写新密码会覆盖。': 'A password is saved and never shown; a new value replaces it.',
+      清除已保存密码: 'Clear saved password',
+      '不能同时填写新密码和清除已保存密码': 'Type a new password or clear the saved one — not both',
+      认证: 'Auth',
+      密码: 'Password',
+      私钥: 'Key',
+      环境变量: 'Env var',
+      未配置: 'Not set',
       别名不能为空: 'Alias is required',
       地址不能为空: 'Address is required',
       '端口必须是 1-65535 的整数': 'Port must be an integer between 1 and 65535',
@@ -119,7 +130,7 @@ window.__ModuleLoader__.load({
       快速开始: 'Quick start',
       接入你的第一台主机: 'Add your first host',
       '在下方「主机配置」里点「+ 添加主机」即可，无需手写 YAML。也可以直接创建 ': 'Click “+ Add host” under Host config below — no YAML needed. Or create ',
-      '，凭证只写环境变量名或私钥路径。': ' directly; credentials are env var names or key paths only.',
+      '，凭证可用私钥、密码或环境变量。': ' directly; credentials can be a key, a saved password, or an env var.',
       '选中主机后，Agent 的 ssh_exec 等工具默认连它；更多字段见 hosts.example.yaml。': 'The selected host is the default target for ssh_exec and friends; see hosts.example.yaml for every field.',
       当前主机: 'Current host',
       '点选即切换，Agent 默认目标同步更新': 'Click to switch; the Agent default target follows',
@@ -148,7 +159,7 @@ window.__ModuleLoader__.load({
       主机配置: 'Host config',
       '+ 添加主机': '+ Add host',
       '写入 ': 'Writes to ',
-      '，保存前自动备份为 .bak。凭证只填私钥路径或环境变量名，不保存明文。': ', with an automatic .bak backup. Credentials are key paths or env var names — plaintext is never stored.',
+      '，保存前自动备份为 .bak。密码单独加密保存在 secrets.json，不会写进 hosts.yaml。': ', with an automatic .bak backup. Passwords live encrypted in secrets.json, never in hosts.yaml.',
       还没有主机: 'No hosts yet',
       '点右上角「+ 添加主机」填第一台，填完立即生效。': 'Click “+ Add host” above to add your first; it takes effect immediately.',
       勾选主机可批量操作: 'Select hosts for batch actions',
@@ -1056,8 +1067,9 @@ window.__ModuleLoader__.load({
         ['port', '端口', '22', false],
         ['user', '用户', 'root', false],
       ]],
-      ['认证（只填私钥路径或环境变量名）', [
+      ['认证（私钥优先；也可直接存密码）', [
         ['keyPath', '私钥路径', '~/.ssh/id_ed25519（推荐）', false],
+        ['password', '登录密码', '留空则不修改；保存到本机（加密）', false, 'password'],
         ['passwordEnv', '密码环境变量名', '例如 NAS_PASSWORD', false],
         ['passphraseEnv', '私钥口令环境变量名', '可选，例如 KEY_PASSPHRASE', false],
       ]],
@@ -1078,7 +1090,8 @@ window.__ModuleLoader__.load({
     function emptyHostDraft() {
       return {
         alias: '', label: '', host: '', port: '22', user: 'root', keyPath: '',
-        passwordEnv: '', passphraseEnv: '', tags: '', note: '', idleTimeoutMinutes: '', hostKeyPolicy: '',
+        password: '', clearPassword: false, passwordEnv: '', passphraseEnv: '', tags: '', note: '',
+        idleTimeoutMinutes: '', hostKeyPolicy: '',
       }
     }
 
@@ -1091,6 +1104,9 @@ window.__ModuleLoader__.load({
         port: String(row?.port ?? 22),
         user: row?.user ?? 'root',
         keyPath: row?.keyPath ?? '',
+        // Never round-trips a secret: only whether one exists does.
+        password: '',
+        clearPassword: false,
         passwordEnv: row?.passwordEnv ?? '',
         passphraseEnv: row?.passphraseEnv ?? '',
         tags: Array.isArray(row?.tags) ? row.tags.join(', ') : '',
@@ -1115,6 +1131,9 @@ window.__ModuleLoader__.load({
         port: Number(text(draft.port) || 22),
         user: text(draft.user) || 'root',
         keyPath: optional(draft.keyPath),
+        // Empty keeps the stored password; `clearPassword` is the only way to drop it.
+        password: String(draft.password ?? ''),
+        clearPassword: draft.clearPassword === true,
         passwordEnv: optional(draft.passwordEnv),
         passphraseEnv: optional(draft.passphraseEnv),
         tags: text(draft.tags).split(',').map((tag) => tag.trim()).filter((tag) => tag !== ''),
@@ -1125,8 +1144,8 @@ window.__ModuleLoader__.load({
     }
 
     /** Inline editor for one host row, grouped into three field sets. */
-    function renderHostForm(draft, onChange, onSubmit, onCancel, saving, error) {
-      const field = ([key, label, placeholder, options]) => h('label', { className: 'dsh-ssh-field', key },
+    function renderHostForm(draft, savedPassword, onChange, onSubmit, onCancel, saving, error) {
+      const field = ([key, label, placeholder, options, type]) => h('label', { className: 'dsh-ssh-field', key },
         h('span', { className: 'dsh-ssh-field-label' }, label),
         Array.isArray(options)
           ? h('select', {
@@ -1136,10 +1155,11 @@ window.__ModuleLoader__.load({
             }, options.map((option) => h('option', { key: option.value, value: option.value }, option.label)))
           : h('input', {
           className: 'dsh-ssh-input',
+          type: type ?? 'text',
           value: draft[key] ?? '',
           placeholder,
           spellCheck: 'false',
-          autoComplete: 'off',
+          autoComplete: type === 'password' ? 'new-password' : 'off',
           'data-field': key,
           onChange: (event) => onChange({ ...draft, [key]: event.target.value }),
         }),
@@ -1149,6 +1169,20 @@ window.__ModuleLoader__.load({
           h('legend', { className: 'dsh-ssh-fieldset-title' }, title),
           h('div', { className: 'dsh-ssh-fieldset-grid' }, fields.map(field)),
         )),
+        savedPassword
+          ? h('div', { className: 'dsh-ssh-secret-note' },
+              h('span', { className: 'dsh-ssh-hint-inline' }, '已保存密码（不回显）。填写新密码会覆盖。'),
+              h('label', { className: 'dsh-ssh-secret-clear' },
+                h('input', {
+                  type: 'checkbox',
+                  className: 'dsh-ssh-check',
+                  checked: draft.clearPassword === true,
+                  onChange: (event) => onChange({ ...draft, clearPassword: event.target.checked, password: '' }),
+                }),
+                h('span', null, '清除已保存密码'),
+              ),
+            )
+          : null,
         error !== '' ? h('p', { className: 'dsh-ssh-banner dsh-ssh-banner--error' }, error) : null,
         h('div', { className: 'dsh-ssh-form-foot' },
           button(saving ? '保存中…' : '保存主机', () => onSubmit(), { variant: 'primary', disabled: saving }),
@@ -1271,6 +1305,10 @@ window.__ModuleLoader__.load({
           setEditError('空闲回收必须是正整数分钟')
           return
         }
+        if (draft.clearPassword === true && String(draft.password ?? '') !== '') {
+          setEditError('不能同时填写新密码和清除已保存密码')
+          return
+        }
         setSaving(true)
         setEditError('')
         try {
@@ -1365,7 +1403,7 @@ window.__ModuleLoader__.load({
         h('p', { className: 'dsh-ssh-surface-sub' },
           '在下方「主机配置」里点「+ 添加主机」即可，无需手写 YAML。也可以直接创建 ',
           h('code', { className: 'dsh-ssh-code' }, '~/.dsh/ssh/hosts.yaml'),
-          '，凭证只写环境变量名或私钥路径。',
+          '，凭证可用私钥、密码或环境变量。',
         ),
         h('pre', { className: 'dsh-ssh-pre' }, ONBOARD_YAML),
         h('p', { className: 'dsh-ssh-hint-inline' }, '选中主机后，Agent 的 ssh_exec 等工具默认连它；更多字段见 hosts.example.yaml。'),
@@ -1535,6 +1573,15 @@ window.__ModuleLoader__.load({
           )
         : null
 
+      /** Auth badge for one configuration row; `hasPassword` never reveals the value. */
+      const authBadge = (row) => {
+        const kind = row.hasPassword === true
+          ? 'password'
+          : (typeof row.keyPath === 'string' && row.keyPath !== '' ? 'key' : (row.passwordEnv ? 'env' : 'none'))
+        const text = { password: '密码', key: '私钥', env: '环境变量', none: '未配置' }[kind]
+        return h('span', { className: 'dsh-ssh-auth-badge', 'data-auth': kind }, text)
+      }
+
       const hostConfig = h('section', { className: 'dsh-ssh-surface dsh-ssh-hosts' },
         h('div', { className: 'dsh-ssh-surface-head' },
           h('div', { className: 'dsh-ssh-surface-head-main' },
@@ -1542,16 +1589,17 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dsh-ssh-count' }, String(configHosts.length)),
           ),
           button('+ 添加主机', () => {
-            setEdit({ draft: emptyHostDraft(), originalAlias: undefined })
+            setEdit({ draft: emptyHostDraft(), originalAlias: undefined, hasPassword: false })
             setEditError('')
             setConfirmAlias('')
           }, { variant: 'primary', disabled: saving }),
         ),
         h('p', { className: 'dsh-ssh-surface-sub' },
-          '写入 ', h('code', { className: 'dsh-ssh-code' }, configPath), '，保存前自动备份为 .bak。凭证只填私钥路径或环境变量名，不保存明文。'),
+          '写入 ', h('code', { className: 'dsh-ssh-code' }, configPath), '，保存前自动备份为 .bak。密码单独加密保存在 secrets.json，不会写进 hosts.yaml。'),
         edit !== null
           ? renderHostForm(
               edit.draft,
+              edit.hasPassword === true,
               (draft) => setEdit({ ...edit, draft }),
               () => { void submitHost() },
               () => { setEdit(null); setEditError('') },
@@ -1578,6 +1626,7 @@ window.__ModuleLoader__.load({
                 h('span', null, '主机'),
                 h('span', null, '地址'),
                 h('span', null, '标签'),
+                h('span', null, '认证'),
                 h('span', null, ''),
                 h('span', { className: 'dsh-ssh-tcell-actions' }, '操作'),
               ),
@@ -1598,6 +1647,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'dsh-ssh-tcell-name' }, row.alias),
                 h('span', { className: 'dsh-ssh-tcell-addr' }, `${row.user}@${row.host}:${row.port}`),
                 h('span', { className: 'dsh-ssh-tcell-tags' }, (row.tags ?? []).join(' · ')),
+                h('span', { className: 'dsh-ssh-tcell-auth' }, authBadge(row)),
                 h('span', { className: 'dsh-ssh-tcell-default' },
                   row.alias === config?.defaultHost ? h('span', { className: 'dsh-ssh-pill', 'data-state': 'online' }, '默认') : null,
                 ),
@@ -1607,7 +1657,7 @@ window.__ModuleLoader__.load({
                     className: 'dsh-ssh-act',
                     disabled: saving,
                     onClick: () => {
-                      setEdit({ draft: draftFromHost(row), originalAlias: row.alias })
+                      setEdit({ draft: draftFromHost(row), originalAlias: row.alias, hasPassword: row.hasPassword === true })
                       setEditError('')
                       setConfirmAlias('')
                     },
@@ -1896,7 +1946,7 @@ window.__ModuleLoader__.load({
 /* -------------------------------- table ---------------------------------- */
 .dsh-ssh-hosts{gap:10px}
 .dsh-ssh-table{display:flex;flex-direction:column;border:1px solid var(--ssh-line-soft);border-radius:var(--ssh-radius-sm);overflow:hidden;background:var(--ssh-surface-2)}
-.dsh-ssh-thead,.dsh-ssh-trow{display:grid;grid-template-columns:46px minmax(96px,1fr) minmax(150px,1.5fr) minmax(70px,.9fr) 62px auto;align-items:center;gap:10px;padding:9px 13px}
+.dsh-ssh-thead,.dsh-ssh-trow{display:grid;grid-template-columns:44px minmax(88px,1fr) minmax(140px,1.4fr) minmax(60px,.8fr) 74px 54px auto;align-items:center;gap:8px;padding:9px 13px}
 .dsh-ssh-thead{font-size:10px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--ssh-faint);border-bottom:1px solid var(--ssh-line-soft);background:var(--ssh-surface)}
 .dsh-ssh-trow{border-bottom:1px solid var(--ssh-line-soft);transition:background .15s var(--ssh-ease)}
 .dsh-ssh-trow:last-child{border-bottom:0}
@@ -1906,6 +1956,12 @@ window.__ModuleLoader__.load({
 .dsh-ssh-tcell-name{font-weight:620;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ssh-ink)}
 .dsh-ssh-tcell-addr{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ssh-muted);font-size:11.5px}
 .dsh-ssh-tcell-tags{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ssh-faint);font-size:11px}
+.dsh-ssh-tcell-auth{display:flex;align-items:center;min-width:0}
+.dsh-ssh-auth-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;border:1px solid var(--ssh-line);background:var(--ssh-surface);color:var(--ssh-muted);font-size:10px;letter-spacing:.02em;white-space:nowrap}
+.dsh-ssh-auth-badge[data-auth=password]{color:var(--ssh-accent);border-color:color-mix(in srgb,var(--ssh-accent) 45%,transparent);background:color-mix(in srgb,var(--ssh-accent) 10%,transparent)}
+.dsh-ssh-auth-badge[data-auth=none]{color:var(--ssh-danger);border-color:color-mix(in srgb,var(--ssh-danger) 35%,transparent)}
+.dsh-ssh-secret-note{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 11px;border-radius:var(--ssh-radius-sm);border:1px dashed var(--ssh-line);background:var(--ssh-surface)}
+.dsh-ssh-secret-clear{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ssh-muted);cursor:pointer}
 .dsh-ssh-tcell-default{display:flex;align-items:center}
 .dsh-ssh-tcell-actions{display:flex;align-items:center;justify-content:flex-end;gap:2px;padding-right:2px}
 
@@ -2037,8 +2093,8 @@ window.__ModuleLoader__.load({
 .dsh-ssh-pop-foot .dsh-ssh-btn{height:28px;font-size:11px;padding:0 10px}
 
 /* ------------------------------- responsive ------------------------------ */
-@media (max-width:820px){.dsh-ssh-columns{grid-template-columns:1fr}.dsh-ssh-page{padding:20px 16px 32px}.dsh-ssh-thead,.dsh-ssh-trow{grid-template-columns:22px minmax(80px,1fr) minmax(120px,1.3fr) auto}}
-@media (max-width:560px){.dsh-ssh-thead .dsh-ssh-tcell-tags,.dsh-ssh-trow .dsh-ssh-tcell-tags{display:none}.dsh-ssh-thead,.dsh-ssh-trow{grid-template-columns:20px minmax(70px,1fr) minmax(110px,1.2fr) auto}.dsh-ssh-actions{width:100%}.dsh-ssh-title{font-size:19px}}
+@media (max-width:820px){.dsh-ssh-columns{grid-template-columns:1fr}.dsh-ssh-page{padding:20px 16px 32px}.dsh-ssh-thead,.dsh-ssh-trow{grid-template-columns:22px minmax(76px,1fr) minmax(110px,1.2fr) 66px 50px auto}.dsh-ssh-thead .dsh-ssh-tcell-tags,.dsh-ssh-trow .dsh-ssh-tcell-tags{display:none}}
+@media (max-width:560px){.dsh-ssh-thead .dsh-ssh-tcell-tags,.dsh-ssh-trow .dsh-ssh-tcell-tags,.dsh-ssh-thead .dsh-ssh-tcell-auth,.dsh-ssh-trow .dsh-ssh-tcell-auth{display:none}.dsh-ssh-thead,.dsh-ssh-trow{grid-template-columns:20px minmax(70px,1fr) minmax(110px,1.2fr) 46px auto}.dsh-ssh-actions{width:100%}.dsh-ssh-title{font-size:19px}}
 `
 
     /** Inject the card CSS once per page. */

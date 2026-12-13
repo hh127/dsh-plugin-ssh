@@ -70,13 +70,19 @@ export class SshError extends Error {
 }
 
 /**
- * Turn a host row into `ssh2` connect options, resolving secrets from the
- * environment at connect time only.
+ * Turn a host row into `ssh2` connect options, resolving secrets at connect
+ * time only.
+ *
+ * Precedence is deliberate: a key file wins (it needs no stored secret), then a
+ * password saved in the console, then the `passwordEnv` variable. ssh2 itself
+ * falls back from the key to the password, which is what hosts with a
+ * passphrase-protected key plus a login password need.
  * @param {object} host - normalized host row.
  * @param {{hostVerifier?: (key: Buffer) => boolean}} [trust] - host-key check, when enabled.
- * @returns {Record<string, unknown>} connect options.
+ * @param {import('./secrets.js').SecretStore} [secrets] - console-saved passwords.
+ * @returns {Promise<Record<string, unknown>>} connect options.
  */
-function connectOptions(host, trust = {}) {
+async function connectOptions(host, trust = {}, secrets) {
   const options = {
     host: host.host,
     port: host.port,
@@ -107,19 +113,36 @@ function connectOptions(host, trust = {}) {
     }
     options.passphrase = passphrase
   }
+  if (secrets !== undefined) {
+    try {
+      const stored = await secrets.get(host.alias)
+      if (stored !== undefined && stored !== '') options.password = stored
+    } catch (error) {
+      // A stored password that cannot be opened is a configuration problem the
+      // user can fix in the console; say so instead of failing the handshake.
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new SshError(
+        `host "${host.alias}" has a saved password that could not be used: ${detail}`,
+        'SSH_SECRET_LOCKED',
+        { cause: error },
+      )
+    }
+  }
   if (host.passwordEnv !== undefined) {
     const password = process.env[host.passwordEnv]
-    if (password === undefined || password === '') {
+    if (password !== undefined && password !== '') {
+      // A password typed in the console is more recent than an env var, so it wins.
+      if (options.password === undefined) options.password = password
+    } else if (options.password === undefined) {
       throw new SshError(
         `host "${host.alias}" expects its password in $${host.passwordEnv}, which is not set in the DSH process`,
         'SSH_NO_SECRET',
       )
     }
-    options.password = password
   }
   if (options.privateKey === undefined && options.password === undefined) {
     throw new SshError(
-      `host "${host.alias}" has neither "keyPath" nor "passwordEnv"; add one to hosts.yaml`,
+      `host "${host.alias}" has no credential: set "keyPath", save a password in the console, or point "passwordEnv" at an environment variable`,
       'SSH_NO_CREDENTIAL',
     )
   }
@@ -128,14 +151,31 @@ function connectOptions(host, trust = {}) {
 }
 
 /**
+ * Give ssh2's bare "All configured authentication methods failed" a stable code
+ * and a remedy; that message is what a wrong saved password produces.
+ * @param {unknown} error - failure raised by the client.
+ * @returns {unknown} the original error, or a coded SshError.
+ */
+function explainConnectFailure(error) {
+  const message = error instanceof Error ? error.message : String(error)
+  if (!/authentication methods failed/i.test(message)) return error
+  return new SshError(
+    '认证失败：服务器拒绝了这组凭据。可在侧边栏 SSH 面板 →「主机配置」重新填写密码，或检查 keyPath / passwordEnv。',
+    'SSH_AUTH_FAILED',
+    { cause: error },
+  )
+}
+
+/**
  * Create one multiplexed connection per host.
  */
 export class SshPool {
   /**
-   * @param {{store: import('./hosts.js').HostStore, idleTimeoutMs?: number, keepaliveIntervalMs?: number, maxChannelsPerHost?: number, channelWaitMs?: number, knownHosts?: import('./known-hosts.js').KnownHosts, logger?: {info: Function, warn: Function}}} options - pool wiring.
+   * @param {{store: import('./hosts.js').HostStore, secrets?: import('./secrets.js').SecretStore, idleTimeoutMs?: number, keepaliveIntervalMs?: number, maxChannelsPerHost?: number, channelWaitMs?: number, knownHosts?: import('./known-hosts.js').KnownHosts, logger?: {info: Function, warn: Function}}} options - pool wiring.
    */
   constructor(options) {
     this.store = options.store
+    this.secrets = options.secrets
     this.logger = options.logger
     this.knownHosts = options.knownHosts
     this.idleTimeoutMs = options.idleTimeoutMs ?? 5 * 60_000
@@ -246,6 +286,7 @@ export class SshPool {
       return existing.client
     }
     const host = await this.store.require(alias)
+    const secretStore = this.secrets ?? this.store?.secrets
     const policy = host.hostKeyPolicy ?? this.knownHosts?.policy ?? 'off'
     /** @type {import('./known-hosts.js').HostKeyError | undefined} */
     let keyFailure
@@ -281,6 +322,9 @@ export class SshPool {
         return false
       }
     }
+    // Resolved before the entry exists: a missing or unreadable credential
+    // fails the call without leaving a half-open pool entry behind.
+    const options = await connectOptions(host, { hostVerifier }, secretStore)
     const client = new Client()
     /** @type {any} */
     const entry = { host, client, ready: false, lastUsed: Date.now(), inflight: 0, closed: false, channels: { active: 0, waiters: [] } }
@@ -306,7 +350,7 @@ export class SshPool {
           } catch {
             // The client is already gone; nothing to release.
           }
-          reject(withSuggest(keyFailure ?? error, `connect ${alias}`))
+          reject(withSuggest(explainConnectFailure(keyFailure ?? error), `connect ${alias}`))
         }
       }
       client.once('ready', () => settle(undefined))
@@ -317,7 +361,7 @@ export class SshPool {
         settle(new SshError(`connection to "${alias}" closed before it was ready`, 'SSH_CLOSED'))
       })
       try {
-        client.connect(connectOptions(host, { hostVerifier }))
+        client.connect(options)
       } catch (error) {
         settle(error instanceof Error ? error : new Error(String(error)))
       }

@@ -35,6 +35,7 @@ const server = spawn(process.execPath, [
   '--port', String(port),
   '--key', 'test/host_key',
   '--root', 'test/.sftp-root',
+  '--password', 'e2e-password',
 ], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] })
 
 const ready = await new Promise((done) => {

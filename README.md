@@ -5,9 +5,9 @@
 
 给 DeepSeek Harness 的 SSH 运维插件：**每台主机一条复用的 SSH 长连接**，向 Agent 暴露 6 个高内聚工具，并在左侧边栏底部提供一块实时状态部件。
 
-> **English** — `dsh-plugin-ssh` is a DeepSeek Harness plugin that keeps **one multiplexed SSH connection per host** and exposes six Agent tools (`ssh_host`, `ssh_exec`, `ssh_docker`, `ssh_file`, `ssh_history`, `ssh_tunnel`), a live sidebar widget and a full console page. Credentials are limited to private-key paths or environment-variable names; nothing is stored in plain text. Requires DSH >= 0.2.2-rc.3 and Node >= 20. MIT licensed.
+> **English** — `dsh-plugin-ssh` is a DeepSeek Harness plugin that keeps **one multiplexed SSH connection per host** and exposes six Agent tools (`ssh_host`, `ssh_exec`, `ssh_docker`, `ssh_file`, `ssh_history`, `ssh_tunnel`), a live sidebar widget and a full console page. Credentials are a private-key path, a login password saved from the console (sealed at rest) or an environment-variable name; nothing is stored in plain text. Requires DSH >= 0.2.2-rc.3 and Node >= 20. MIT licensed.
 
-- 主机配置 `~/.dsh/ssh/hosts.yaml`，凭证只允许环境变量名或私钥路径
+- 主机配置 `~/.dsh/ssh/hosts.yaml`；凭证支持私钥路径、控制台保存的登录密码（加密存于 `secrets.json`）或环境变量名
 - 懒加载：插件启动零连接；命中才建连；空闲 5 分钟（可配）自动断开并释放 SFTP
 - 单次命令输出内存上限 1MB，超过 4KB / 100 行自动落盘，只回传首 20 + 末 60 行与 `log_id`
 - 危险命令双层护栏：毁灭性命令硬拦截 + 变更类命令走 DSH 原生审批
@@ -60,8 +60,8 @@ plugin_manager(action="install_bundle",
 
 左侧边栏点开 **SSH** 面板 →「主机配置」卡片 →「+ 添加主机」，填表保存即可。支持增删主机、修改任一字段、改名（自动迁移画像缓存）、设置默认主机；无需重启，`hosts.yaml` 立即生效。
 
-- 表单字段：别名、显示名、Host、Port、User、私钥路径、密码环境变量名、Passphrase 环境变量名、标签、备注、空闲超时、单机主机密钥策略。
-- 凭证仍然只接受**私钥路径**（支持 `~`）或**环境变量名**，表单里没有任何明文密码字段。
+- 表单字段：别名、显示名、Host、Port、User、私钥路径、登录密码、密码环境变量名、Passphrase 环境变量名、标签、备注、空闲超时、单机主机密钥策略。
+- 凭证三选一：**私钥路径**（支持 `~`）、**登录密码**（直接填在表单里，加密保存到 `~/.dsh/ssh/secrets.json`，`hosts.yaml` 里只多一个 `hasPassword` 标记）、**环境变量名**。密码框永远不回显已保存的值，留空表示不改；勾选「清除已保存密码」才会删除。优先级为私钥 > 保存的密码 > `passwordEnv`。
 - 每次保存前自动把旧文件备份为 `~/.dsh/ssh/hosts.yaml.bak`；写入是原子操作（临时文件 + rename），写坏也不会留下半截配置。
 - 也可以在这张卡片里删除主机、把某台设为默认主机（等价于写 `defaultHost`）。
 
@@ -86,6 +86,7 @@ hosts:
 ```
 
 - `keyPath` 支持 `~` 展开；`passwordEnv` / `passphraseEnv` 只写**环境变量名**。
+- `hosts.yaml` **不会**出现密码：控制台填入的密码单独加密保存在 `secrets.json`，只有 `hasPassword` 会经 API 回传；主机改名时密码跟随，删除主机时同步删除。
 - 每台主机可覆盖 `idleTimeoutMinutes`；插件级默认值在 `cordis.patch.yml` 的 `config` 里。
 - 同一台主机的并发命令默认上限 8 条（`maxChannelsPerHost`），超出时排队等待最多 30 秒（`channelWaitMs`）再报错，而不是无限堆叠 SSH channel。
 - `ssh_exec` 的超时由远端 `timeout` 一并执行：到点后**远端进程被终止**，不会留一个继续跑的孤儿进程。目标机缺少 GNU `timeout` 时退化为只断流。
@@ -146,6 +147,7 @@ hosts:
 - 硬拦截：`rm -rf /`、`mkfs`、`dd if=` 写块设备、fork 炸弹等直接拒绝并给出原因。
 - 人工确认：`rm `、`mv `、`chmod`、`chown`、`reboot`、`shutdown`、`systemctl stop/restart`、`docker stop/rm/compose down` 走 `approval.request`；返回 `unavailable`（当前策略从不询问）即拒绝。
 - 凭证从不进入 Prompt、日志或历史记录；`history.jsonl` 只记录 `id, host, cwd, command, exit_code, duration_ms, timestamp`。
+- 保存的密码永不明文：优先交给系统密钥库（Windows DPAPI / macOS Keychain / Linux libsecret）；密钥库不可用时用 AES-256-GCM 加密，密钥文件 `~/.dsh/ssh/secrets.key`（0600）与密文分开存放。两种方式都只能防止“只拷走 JSON”，挡不住以同一用户身份运行的进程——需要更强隔离时仍应用私钥。`secrets.json` 损坏时会备份为 `secrets.json.corrupt-<时间戳>` 并从空开始，不会让插件起不来。
 - 输出脱敏：工具回传的文本与 API JSON 会按规则掩码（PEM 私钥、`Authorization`、JWT、URL 里的 `user:pass@`、`KEY=VALUE` 形态的密钥）；`logs/<id>.log` 写入时逐行脱敏。`redact: false` 可关闭（默认开）。
 - 审计：每次变更类命令的判定（allow / confirm / deny）与审批结果写入 `logs/audit-YYYY-MM-DD.jsonl`，控制台「最近变更」与 `ssh_history(action="audit")` 可查。
 
@@ -155,8 +157,8 @@ hosts:
 
 ```bash
 cd dsh-plugin-ssh
-node test/e2e.mjs            # 本机已通过：56/56 checks passed（需先起假 SSH 服务器，见下）
-node test/client-smoke.mjs   # 本机已通过：28/28 client checks passed
+node test/e2e.mjs            # 需先起假 SSH 服务器，见下
+node test/client-smoke.mjs   # 离线冒烟，验证面板注册与渲染
 node test/config-store.mjs   # 本机已通过：47/47 config store checks passed
 node test/known-hosts.mjs    # 本机已通过：28/28 host key checks passed
 node test/redact.mjs         # 本机已通过：24/24 redaction checks passed
