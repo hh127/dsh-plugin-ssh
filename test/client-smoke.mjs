@@ -113,8 +113,10 @@ globalThis.document = {
   addEventListener: () => {},
   removeEventListener: () => {},
 }
+/** Session-scoped UI writes, so the view/scroll memory can be asserted. */
+const storageWrites = []
 globalThis.window = {
-  sessionStorage: { getItem: () => '1', setItem: () => {} },
+  sessionStorage: { getItem: () => '1', setItem: (key, value) => { storageWrites.push([key, value]) } },
   addEventListener: () => {},
   removeEventListener: () => {},
   __ModuleLoader__: {
@@ -302,6 +304,11 @@ check('configured page shows the host key panel', configuredText.includes('主�
 check('configured page offers forgetting a key', configuredText.includes('遗忘密钥'), configuredText.slice(0, 240))
 check('configured page lists recent mutations', configuredText.includes('最近变更') && configuredText.includes('docker compose restart'), configuredText.slice(0, 240))
 check('configured page lists recent commands', configuredText.includes('最近命令') && configuredText.includes('1234ms'), configuredText.slice(0, 240))
+// Screen readers need a live region: the page otherwise updates silently.
+const liveRegion = findNode(configuredTree, (node) => node.props?.['aria-live'] === 'polite')
+check('configured page announces status through a live region', liveRegion !== undefined && textOf(liveRegion) !== '', textOf(liveRegion ?? {}).slice(0, 120))
+check('the chosen view is remembered for the session', storageWrites.some(([key]) => key === 'dsh-ssh:view'), JSON.stringify(storageWrites.slice(0, 6)))
+check('small fleets keep the plain chip row', findNode(configuredTree, (node) => node.props?.className === 'dsh-ssh-search') === undefined)
 
 // Closing hands `null` to the host layout: that selects the Conversation
 // panel without touching the current Session.
@@ -309,6 +316,92 @@ const closeButton = findNode(configuredTree, (node) => node.tag === 'button' && 
 check('configured page renders the close control', closeButton !== undefined, configuredText.slice(0, 160))
 closeButton?.props?.onClick?.()
 check('close control returns to the conversation', layoutCalls.length === 1 && layoutCalls[0] === null, JSON.stringify(layoutCalls))
+
+// A layout service the host rebuilt under the plugin: the cached controller
+// throws once, so the close control must drop the cache and retry instead of
+// dying silently.
+const retryCalls = []
+const retryRegistrations = []
+new Function('window', 'document', 'fetch', 'sessionStorage', 'require', source)(
+  globalThis.window,
+  globalThis.document,
+  configuredFetch,
+  globalThis.window.sessionStorage,
+  request,
+)
+const retryMod = globalThis.__loaded.factory(request)
+retryMod.apply({
+  slots: {
+    inject(name, callback) { callback() },
+    register(options, component) { retryRegistrations.push({ options, component }); return () => {} },
+  },
+  layout: {
+    selectPanel(panelId) {
+      retryCalls.push(panelId)
+      if (retryCalls.length === 1) throw new Error('layout service replaced')
+    },
+  },
+})
+const retryPage = retryRegistrations.find((entry) => entry.options.name === 'main')
+const retryTree = await (async () => { resetHooks(); return renderToTree(retryPage.component, {}) })()
+const retryClose = findNode(retryTree, (node) => node.tag === 'button' && textOf(node).trim() === '关闭')
+const quietWarn = console.warn
+console.warn = () => {}
+let retryThrew = false
+try { retryClose?.props?.onClick?.() } catch { retryThrew = true }
+console.warn = quietWarn
+check('close control recovers from a stale layout service',
+  retryThrew === false && retryCalls.length === 2 && retryCalls.every((panelId) => panelId === null),
+  JSON.stringify(retryCalls))
+
+// ------------------------------------------------------------- large fleets
+const manyHosts = Array.from({ length: 8 }, (_, index) => ({
+  alias: `h${index}`, label: `Host ${index}`, host: `10.0.0.${index}`, port: 22, user: 'root',
+  tags: [], selected: index === 0, online: false, state: 'cached', note: '',
+}))
+const manyFetch = async (url) => {
+  const target = String(url)
+  if (target.includes('/state')) {
+    return jsonResponse({ hosts: manyHosts, selected: 'h0', configured: true, configPath: fleet.configPath, intervalMs: 8000, live: [] })
+  }
+  return configuredFetch(url)
+}
+const manyRegistrations = []
+new Function('window', 'document', 'fetch', 'sessionStorage', 'require', source)(
+  globalThis.window,
+  globalThis.document,
+  manyFetch,
+  globalThis.window.sessionStorage,
+  request,
+)
+const manyMod = globalThis.__loaded.factory(request)
+manyMod.apply({
+  slots: {
+    inject(name, callback) { callback() },
+    register(options, component) { manyRegistrations.push({ options, component }); return () => {} },
+  },
+})
+const manyPage = manyRegistrations.find((entry) => entry.options.name === 'main')
+resetHooks()
+const manyTree = await renderToTree(manyPage.component, {})
+// Only the host switcher's chips carry an address line; the quick-command
+// chips reuse the class name and must not be counted.
+const countChips = (node) => {
+  if (node === null || node === undefined || typeof node !== 'object') return 0
+  const className = String(node.props?.className ?? '')
+  const isHostChip = node.tag === 'button'
+    && className.startsWith('dsh-ssh-host-chip')
+    && findNode(node, (child) => child.props?.className === 'dsh-ssh-chip-addr') !== undefined
+  const self = isHostChip ? 1 : 0
+  return self + (node.children ?? []).reduce((sum, child) => sum + countChips(child), 0)
+}
+check('large fleets grow a host search box', findNode(manyTree, (node) => node.props?.className === 'dsh-ssh-search') !== undefined)
+check('large fleets collapse to six chips', countChips(manyTree) === 6, String(countChips(manyTree)))
+const expandButton = findNode(manyTree, (node) => node.tag === 'button' && textOf(node).startsWith('显示全部'))
+expandButton?.props?.onClick?.()
+beginRender()
+const expandedTree = manyPage.component({})
+check('the collapse toggle reveals every host', countChips(expandedTree) === 8, String(countChips(expandedTree)))
 
 // --------------------------------------------------------------- fleet view
 globalThis.__forceOverview = true

@@ -12,6 +12,7 @@
  */
 
 import { SshError } from './pool.js'
+import { readTextIfPresent, writeJsonAtomic } from './util.js'
 
 /** Separator between the file blobs in one sample. */
 const MARK = '@@--@@'
@@ -143,7 +144,7 @@ export function parseSample(stdout, previousCpu) {
  */
 export class Telemetry {
   /**
-   * @param {{pool: import('./pool.js').SshPool, store: import('./hosts.js').HostStore, dockerIntervalMs?: number, logger?: {warn: Function}}} options - wiring.
+   * @param {{pool: import('./pool.js').SshPool, store: import('./hosts.js').HostStore, dockerIntervalMs?: number, seriesIntervalMs?: number, logger?: {warn: Function}}} options - wiring.
    */
   constructor(options) {
     this.pool = options.pool
@@ -160,6 +161,65 @@ export class Telemetry {
     this.dockerCache = new Map()
     /** Per-host in-flight sample, so a slow host cannot pile up requests. */
     this.inflight = new Map()
+    /** Hosts whose series sidecar was already merged into memory. */
+    this.seriesLoaded = new Set()
+    /** Last sidecar write per host, so a fast sample clock does not turn into a write per sample. */
+    this.seriesWritten = new Map()
+    this.seriesIntervalMs = options.seriesIntervalMs ?? 20_000
+  }
+
+  /**
+   * Path of the rolling series sidecar for one host, next to its profile.
+   * @param {string} alias - host alias.
+   * @returns {string} `profiles/<alias>.series.json`.
+   */
+  seriesPath(alias) {
+    return this.store.seriesPath(alias)
+  }
+
+  /**
+   * Merge the persisted series into memory once per host, so reopening the
+   * console after a restart still draws a trend instead of an empty chart.
+   * @param {string} alias - host alias.
+   * @returns {Promise<object[]>} points, oldest first.
+   */
+  async hydrateSeries(alias) {
+    if (this.seriesLoaded.has(alias)) return this.series.get(alias) ?? []
+    this.seriesLoaded.add(alias)
+    const text = await readTextIfPresent(this.seriesPath(alias))
+    if (typeof text !== 'string' || text.trim() === '') return this.series.get(alias) ?? []
+    try {
+      const parsed = JSON.parse(text)
+      const points = Array.isArray(parsed?.points) ? parsed.points : []
+      const clean = points.filter(point => point !== null && typeof point === 'object').slice(-60)
+      if (clean.length > 0 && (this.series.get(alias) ?? []).length === 0) this.series.set(alias, clean)
+    } catch {
+      // A corrupt sidecar only costs one empty trend; the next sample rewrites it.
+      this.logger?.warn?.(`ssh: ignoring corrupt series file for ${alias}`)
+    }
+    return this.series.get(alias) ?? []
+  }
+
+  /**
+   * Persist the rolling series, throttled by `seriesIntervalMs`.
+   * @param {string} alias - host alias.
+   * @param {object[]} points - series, oldest first.
+   * @returns {Promise<void>} resolves once the write settled or was skipped.
+   */
+  async persistSeries(alias, points) {
+    const last = this.seriesWritten.get(alias) ?? 0
+    if (Date.now() - last < this.seriesIntervalMs) return
+    this.seriesWritten.set(alias, Date.now())
+    try {
+      await writeJsonAtomic(this.seriesPath(alias), {
+        version: 1,
+        alias,
+        updatedAt: new Date().toISOString(),
+        points,
+      })
+    } catch (error) {
+      this.logger?.warn?.(`ssh: cannot persist series for ${alias}: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /**
@@ -169,6 +229,7 @@ export class Telemetry {
    * @returns {Promise<object>} snapshot with `source: 'live' | 'cache'`.
    */
   async snapshot(alias) {
+    await this.hydrateSeries(alias)
     // A closed connection wins over the memo: the UI must show grey cache data,
     // never a stale live sample, and must not be tempted to reconnect.
     if (!this.pool.hasLive(alias)) {
@@ -208,6 +269,7 @@ export class Telemetry {
   async sample(alias) {
     const running = this.inflight.get(alias)
     if (running !== undefined) return running
+    await this.hydrateSeries(alias)
     const task = (async () => {
       const previous = this.baselines.get(alias)
       const result = await this.pool.exec(alias, sampleScript(), { timeoutMs: 8_000 })
@@ -234,6 +296,8 @@ export class Telemetry {
       this.series.set(alias, nextSeries)
       const withSeries = { ...snapshot, series: nextSeries }
       this.last.set(alias, { snapshot: withSeries, at: Date.now() })
+      // Fire and forget: a slow disk must never delay the sample itself.
+      void this.persistSeries(alias, nextSeries)
       return withSeries
     })().finally(() => {
       this.inflight.delete(alias)

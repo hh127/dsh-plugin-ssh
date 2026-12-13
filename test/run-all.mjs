@@ -23,6 +23,7 @@ const unitFiles = [
   'test/render.test.js',
   'test/suggest.test.js',
   'test/profiler.test.js',
+  'test/telemetry-series.test.js',
 ]
 const scripts = [
   'test/config-store.mjs',

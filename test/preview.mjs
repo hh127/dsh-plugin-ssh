@@ -60,6 +60,15 @@ const fleet = {
   intervalMs: 8000,
   live: [],
 }
+
+// `--many` grows the fixture past the chip-collapse threshold, so the search
+// box and the "show all" toggle can be reviewed without editing the fixture.
+const MANY = process.argv.includes('--many')
+if (MANY && !EMPTY) {
+  for (let index = fleet.hosts.length; index < 10; index += 1) {
+    fleet.hosts.push({ alias: `node${index}`, label: `node-${index}`, host: `10.0.1.${index}`, port: 22, user: 'ops', tags: ['fleet'], selected: false, online: false, state: 'cached', note: '' })
+  }
+}
 const snapshot = {
   alias: 'nas', source: 'live', online: true, at: '2026-12-12T19:12:04.000Z',
   cpu: 23.4, memory: { totalMb: 16_384, usedMb: 6_712, usedPct: 41 },

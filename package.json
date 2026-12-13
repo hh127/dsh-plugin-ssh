@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-ssh",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "module",
   "description": "SSH console for DeepSeek Harness: one multiplexed connection per host, six Agent tools, host profiles and a live sidebar status widget.",
   "license": "MIT",
@@ -65,7 +65,7 @@
     "manifestVersion": 1
   },
   "scripts": {
-    "test": "node test/run-all.mjs",
+    "test": "node test/run-all.mjs && tsc -p tsconfig.json",
     "test:e2e": "node test/run-e2e.mjs",
     "test:unit": "node --test test/*.test.js",
     "preview": "node test/preview.mjs",

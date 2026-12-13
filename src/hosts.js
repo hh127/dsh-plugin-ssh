@@ -219,6 +219,15 @@ export class HostStore {
   }
 
   /**
+   * Path of the rolling sampling series that belongs to one host profile.
+   * @param {string} alias - host alias.
+   * @returns {string} `profiles/<alias>.series.json`.
+   */
+  seriesPath(alias) {
+    return this.profilePath(alias).replace(/\.json$/, '.series.json')
+  }
+
+  /**
    * Load (and cache) the configuration file.
    * @param {boolean} [force] - re-read the file even when cached.
    * @returns {Promise<{hosts: object[], byAlias: Map<string, object>, defaultHost?: string, source: string, document: Record<string, unknown>, format: string, stamp: string}>} configuration.
@@ -517,6 +526,7 @@ export class HostStore {
         if (cached !== undefined) {
           await this.writeProfile(alias, { ...cached, alias })
           await rm(this.profilePath(previous.alias), { force: true })
+          await rm(this.seriesPath(previous.alias), { force: true })
         }
         if (this.state?.selected === previous.alias) await this.select(alias)
       }
@@ -548,6 +558,7 @@ export class HostStore {
         { expectStamp: options.expectStamp },
       )
       await rm(this.profilePath(alias), { force: true })
+      await rm(this.seriesPath(alias), { force: true })
       await this.secrets.remove(alias)
       let selected
       if (this.state?.selected === alias) {

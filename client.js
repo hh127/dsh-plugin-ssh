@@ -190,6 +190,22 @@ window.__ModuleLoader__.load({
       遗忘密钥: 'Forget key',
       主机密钥校验未通过: 'Host key verification failed',
       '信任中…': 'Trusting…',
+      '搜索主机：别名 / 地址 / 标签': 'Search hosts: alias / address / tags',
+      搜索主机: 'Search hosts',
+      '没有匹配的主机，换个关键词或清空搜索。': 'No host matches; try another keyword or clear the search.',
+      收起主机: 'Collapse hosts',
+      '正在切换主机': 'Switching host',
+      '正在刷新列表': 'Refreshing list',
+      '正在刷新画像': 'Refreshing profile',
+      '正在采样': 'Sampling',
+      '正在释放连接': 'Releasing connection',
+      '正在信任指纹': 'Trusting fingerprint',
+      '正在遗忘密钥': 'Forgetting key',
+      '正在读取主机状态': 'Reading host state',
+      '尚未配置主机': 'No host configured yet',
+      关闭: 'Close',
+      '关闭面板（Esc）': 'Close panel (Esc)',
+      '显示全部': 'Show all',
       信任此指纹: 'Trust this fingerprint',
       最近变更: 'Recent changes',
     }
@@ -208,6 +224,8 @@ window.__ModuleLoader__.load({
       [/^占用 (\d+)%$/, (m) => `${m[1]}% used`],
       [/^剩余 ([\d.]+)G$/, (m) => `${m[1]}G free`],
       [/^异常退出容器 · (\d+)$/, (m) => `Exited containers · ${m[1]}`],
+      [/^显示全部 (\d+) 台$/, (m) => `Show all ${m[1]}`],
+      [/^连接异常：(.*)$/, (m) => `Connection error: ${m[1]}`],
     ]
 
     /** Active client locale id; defaults to the zh-CN source copy. */
@@ -245,20 +263,77 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Forget the cached layout service. A rebuilt host bundle can leave the
+     * cache pointing at a detached controller, so a failed call re-resolves
+     * instead of leaving the button permanently dead.
+     * @param {unknown} reason - the failure that proved the cache stale.
+     */
+    function dropLayout(reason) {
+      hostLayout = undefined
+      try {
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('dsh-plugin-ssh: layout service call failed, re-resolving', reason)
+        }
+      } catch { /* hosts without a console */ }
+    }
+
+    /**
+     * Hand focus back to the Conversation after the panel closes: without it
+     * the keyboard focus lands on <body> and the next keystroke is lost. Runs
+     * one tick late so the panel's own fields are unmounted first.
+     * @returns {void}
+     */
+    function focusConversation() {
+      if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return
+      const deliver = () => {
+        const selectors = [
+          '[data-dsh-composer] textarea',
+          '[data-dsh-composer] [contenteditable="true"]',
+          'main textarea',
+          'main [contenteditable="true"]',
+          'textarea',
+        ]
+        for (const selector of selectors) {
+          let target
+          try { target = document.querySelector(selector) } catch { target = null }
+          if (target !== null && target !== undefined && typeof target.focus === 'function') {
+            try { target.focus(); return } catch { /* detached node */ }
+          }
+        }
+      }
+      try {
+        if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+          window.setTimeout(deliver, 0)
+          return
+        }
+      } catch { /* no window timer */ }
+      deliver()
+    }
+
+    /**
      * Leave the console panel for the Conversation: the host reserves `null`
      * for the Conversation and keeps the current Session. Inert, never fatal,
      * when the host exposes no layout service.
      * @returns {boolean} whether the panel selection was handed to the host.
      */
     function closePanel() {
-      const layout = resolveLayout()
+      let layout = resolveLayout()
       if (layout === undefined || typeof layout.selectPanel !== 'function') return false
       try {
         layout.selectPanel(null)
-        return true
-      } catch {
-        return false
+      } catch (error) {
+        dropLayout(error)
+        layout = resolveLayout()
+        if (layout === undefined || typeof layout.selectPanel !== 'function') return false
+        try {
+          layout.selectPanel(null)
+        } catch (second) {
+          dropLayout(second)
+          return false
+        }
       }
+      focusConversation()
+      return true
     }
 
     function isEnglish() {
@@ -329,11 +404,52 @@ window.__ModuleLoader__.load({
       return open
     }
 
-    /** GET/POST one JSON endpoint; throws a readable error on a non-2xx answer. */
-    async function request(path, body) {
+    /**
+     * Read one session-scoped UI value. Storage can be unavailable (private
+     * mode, embedded webview), so every failure falls back silently.
+     * @param {string} key - storage key.
+     * @param {string} fallback - value when nothing is stored.
+     * @returns {string} the stored string or the fallback.
+     */
+    function readSession(key, fallback) {
+      try {
+        if (typeof window === 'undefined' || window.sessionStorage === undefined) return fallback
+        const value = window.sessionStorage.getItem(key)
+        return value === null || value === undefined ? fallback : String(value)
+      } catch { return fallback }
+    }
+
+    /**
+     * Write one session-scoped UI value, ignoring storage failures.
+     * @param {string} key - storage key.
+     * @param {string|number} value - value to store as text.
+     * @returns {void}
+     */
+    function writeSession(key, value) {
+      try {
+        if (typeof window === 'undefined' || window.sessionStorage === undefined) return
+        window.sessionStorage.setItem(key, String(value))
+      } catch { /* storage unavailable */ }
+    }
+
+    /** True when a fetch was cut off through its AbortSignal. */
+    function isAbortError(error) {
+      if (error === null || typeof error !== 'object') return false
+      const name = /** @type {any} */ (error).name
+      return name === 'AbortError' || name === 'TimeoutError'
+    }
+
+    /**
+     * GET/POST one JSON endpoint; throws a readable error on a non-2xx answer.
+     * @param {string} path - endpoint under the plugin API root.
+     * @param {object} [body] - JSON body for a POST.
+     * @param {AbortSignal} [signal] - cancels the fetch when the caller unmounts.
+     * @returns {Promise<any>} parsed answer.
+     */
+    async function request(path, body, signal) {
       const init = body === undefined
-        ? { headers: { accept: 'application/json' } }
-        : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
+        ? { headers: { accept: 'application/json' }, signal }
+        : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal }
       const response = await fetch(`${API}${path}`, init)
       const text = await response.text()
       const payload = text === '' ? {} : JSON.parse(text)
@@ -376,6 +492,8 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(null)
       const mounted = useRef(true)
       const selectedRef = useRef(null)
+      /** Cancels every in-flight request when the panel unmounts. */
+      const abortRef = useRef(null)
 
       const applyState = useCallback((payload) => {
         selectedRef.current = payload?.selected ?? null
@@ -384,10 +502,11 @@ window.__ModuleLoader__.load({
 
       const loadState = useCallback(async () => {
         try {
-          const payload = await request('/state')
+          const payload = await request('/state', undefined, abortRef.current?.signal)
           if (mounted.current) applyState(payload)
           return payload
         } catch (error) {
+          if (isAbortError(error)) return null
           if (mounted.current) setState((current) => ({ ...current, loading: false, error: error instanceof Error ? error.message : String(error) }))
           return null
         }
@@ -396,16 +515,23 @@ window.__ModuleLoader__.load({
       const loadSnapshot = useCallback(async () => {
         if (selectedRef.current === null) return
         try {
-          const payload = await request(`/snapshot?host=${encodeURIComponent(selectedRef.current)}`)
+          const payload = await request(`/snapshot?host=${encodeURIComponent(selectedRef.current)}`, undefined, abortRef.current?.signal)
           if (mounted.current) setSnapshot(payload?.snapshot ?? null)
-        } catch {
+        } catch (error) {
+          if (isAbortError(error)) return
           if (mounted.current) setSnapshot(null)
         }
       }, [])
 
       useEffect(() => {
         mounted.current = true
-        return () => { mounted.current = false }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        abortRef.current = controller
+        return () => {
+          mounted.current = false
+          abortRef.current = null
+          if (controller !== null) controller.abort()
+        }
       }, [])
 
       // First load + the once-per-session telemetry warm-up.
@@ -576,7 +702,8 @@ window.__ModuleLoader__.load({
 
       return {
         state, snapshot, busy, select, refresh, disconnect, reload: loadState,
-        keys, audit, loadKeys, loadAudit, trustKey, forgetKey, send: request,
+        keys, audit, loadKeys, loadAudit, trustKey, forgetKey,
+        send: (path, body) => request(path, body, abortRef.current?.signal),
       }
     }
 
@@ -1313,8 +1440,12 @@ window.__ModuleLoader__.load({
       const shownFingerprint = hostKeyError ? ((error.match(/SHA256:[A-Za-z0-9+/=]+/) ?? [])[0] ?? '') : ''
       const shortKey = (fingerprint) => (typeof fingerprint === 'string' ? fingerprint.slice(0, 21) : '—')
 
-      const [view, setView] = useState('detail')
+      // The chosen view survives remounts, so reopening the panel returns to
+      // the card wall instead of snapping back to the single-host detail.
+      const [view, setView] = useState(readSession('dsh-ssh:view', 'detail') === 'overview' ? 'overview' : 'detail')
       const [fleet, setFleet] = useState(null)
+      const [hostQuery, setHostQuery] = useState('')
+      const [hostsExpanded, setHostsExpanded] = useState(false)
       const [history, setHistory] = useState([])
       const [historyNote, setHistoryNote] = useState('')
       const loadHistory = useCallback(async () => {
@@ -1324,10 +1455,37 @@ window.__ModuleLoader__.load({
           setHistory(Array.isArray(data?.entries) ? data.entries : [])
           setHistoryNote('')
         } catch (error) {
+          if (isAbortError(error)) return
           setHistory([])
           setHistoryNote(error instanceof Error ? error.message : String(error))
         }
       }, [monitor, selectedAlias])
+      useEffect(() => { writeSession('dsh-ssh:view', view) }, [view])
+
+      /** Scroll container of the page; its offset is remembered per session. */
+      const pageRef = useRef(null)
+      useEffect(() => {
+        const node = pageRef.current
+        if (node === null || node === undefined || typeof node.addEventListener !== 'function') return undefined
+        const saved = Number(readSession('dsh-ssh:scroll', '0'))
+        if (Number.isFinite(saved) && saved > 0) node.scrollTop = saved
+        let frame = 0
+        const onScroll = () => {
+          if (frame !== 0) return
+          if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+            writeSession('dsh-ssh:scroll', node.scrollTop)
+            return
+          }
+          frame = window.requestAnimationFrame(() => { frame = 0; writeSession('dsh-ssh:scroll', node.scrollTop) })
+        }
+        node.addEventListener('scroll', onScroll, { passive: true })
+        return () => {
+          node.removeEventListener('scroll', onScroll)
+          if (frame !== 0 && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(frame)
+          writeSession('dsh-ssh:scroll', node.scrollTop)
+        }
+      }, [])
+
       useEffect(() => {
         if (configured) void loadHistory()
       }, [configured, selectedAlias, loadHistory])
@@ -1435,6 +1593,21 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** One polite announcement for screen readers: the page is otherwise silent. */
+      const BUSY_TEXT = {
+        select: '正在切换主机', reload: '正在刷新列表', profile: '正在刷新画像',
+        telemetry: '正在采样', disconnect: '正在释放连接', trust: '正在信任指纹', forget: '正在遗忘密钥',
+      }
+      const liveText = (() => {
+        if (typeof error === 'string' && error !== '') return `连接异常：${error}`
+        if (busy !== null) return BUSY_TEXT[busy] ?? '正在处理'
+        if (editError !== '') return editError
+        if (monitor.state.loading) return '正在读取主机状态'
+        if (!configured) return '尚未配置主机'
+        if (batchNote !== '') return batchNote
+        return STATE_TEXT[dot] ?? ''
+      })()
+
       const hero = h('header', { className: 'dsh-ssh-hero' },
         h('div', { className: 'dsh-ssh-hero-main' },
           h('span', { className: 'dsh-ssh-eyebrow' }, 'Infrastructure / SSH'),
@@ -1478,16 +1651,44 @@ window.__ModuleLoader__.load({
         h('p', { className: 'dsh-ssh-hint-inline' }, '选中主机后，Agent 的 ssh_exec 等工具默认连它；更多字段见 hosts.example.yaml。'),
       )
 
+      /** Host switcher: search + collapse keep a large fleet from filling the page. */
+      const HOST_COLLAPSE_AT = 6
+      const hostQueryText = hostQuery.trim().toLowerCase()
+      const hostMatches = hostQueryText === ''
+        ? hosts
+        : hosts.filter((row) => [row.alias, row.label, row.host, row.user, (row.tags ?? []).join(' '), row.note ?? '']
+            .filter((part) => typeof part === 'string')
+            .join(' ')
+            .toLowerCase()
+            .includes(hostQueryText))
+      // The selected host stays visible at the top while the list is collapsed.
+      const hostMatchesSorted = [...hostMatches].sort((left, right) => Number(right.selected === true) - Number(left.selected === true))
+      const hostNeedsToggle = hostMatchesSorted.length > HOST_COLLAPSE_AT
+      const hostVisible = hostsExpanded ? hostMatchesSorted : hostMatchesSorted.slice(0, HOST_COLLAPSE_AT)
+
       const switchHost = configured && hosts.length > 0
         ? h('section', { className: 'dsh-ssh-surface dsh-ssh-switcher' },
             h('div', { className: 'dsh-ssh-switcher-head' },
               h('span', { className: 'dsh-ssh-eyebrow' }, '当前主机'),
               h('span', { className: 'dsh-ssh-hint-inline' }, '点选即切换，Agent 默认目标同步更新'),
             ),
-            h('div', { className: 'dsh-ssh-chips' }, hosts.map((row) => h('button', {
+            hosts.length > HOST_COLLAPSE_AT
+              ? h('div', { className: 'dsh-ssh-switcher-tools' },
+                  h('input', {
+                    type: 'search',
+                    className: 'dsh-ssh-search',
+                    placeholder: '搜索主机：别名 / 地址 / 标签',
+                    'aria-label': '搜索主机',
+                    value: hostQuery,
+                    onChange: (event) => setHostQuery(event.target.value),
+                  }),
+                  hostNeedsToggle ? h('span', { className: 'dsh-ssh-hint-inline' }, `${hostVisible.length}/${hostMatchesSorted.length} 台`) : null,
+                )
+              : null,
+            h('div', { className: 'dsh-ssh-chips' }, hostVisible.map((row) => h('button', {
                 type: 'button',
                 key: row.alias,
-                className: `dsh-ssh-chip${row.selected ? ' is-active' : ''}`,
+                className: `dsh-ssh-host-chip${row.selected ? ' is-active' : ''}`,
                 title: `${row.user}@${row.host}:${row.port}${row.tags.length > 0 ? ` · ${row.tags.join(',')}` : ''}`,
                 disabled: busy !== null,
                 onClick: () => { void monitor.select(row.alias) },
@@ -1498,6 +1699,12 @@ window.__ModuleLoader__.load({
                 row.online ? null : h('span', { className: 'dsh-ssh-chip-cache' }, 'cache'),
               )),
             ),
+            hostVisible.length === 0 ? h('p', { className: 'dsh-ssh-hint-inline' }, '没有匹配的主机，换个关键词或清空搜索。') : null,
+            hostNeedsToggle
+              ? h('div', { className: 'dsh-ssh-chips-actions' },
+                  button(hostsExpanded ? '收起主机' : `显示全部 ${hostMatchesSorted.length} 台`, () => setHostsExpanded((value) => !value)),
+                )
+              : null,
           )
         : null
 
@@ -1863,7 +2070,8 @@ window.__ModuleLoader__.load({
           )
         : null
 
-      return h('div', { className: 'dsh-ssh-page' },
+      return h('div', { className: 'dsh-ssh-page', ref: pageRef },
+        h('div', { className: 'dsh-ssh-live', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, liveText),
         hero,
         keyBanner,
         onboard,
@@ -1916,6 +2124,12 @@ window.__ModuleLoader__.load({
 .dsh-ssh-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .dsh-ssh-close{margin-left:auto}
 @media (max-width:560px){.dsh-ssh-close{margin-left:0}}
+.dsh-ssh-live{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.dsh-ssh-switcher-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.dsh-ssh-search{flex:0 1 320px;max-width:100%;min-width:170px;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--ssh-line);background:var(--ssh-surface-2);color:var(--ssh-ink);font:inherit;font-size:12px;outline:none}
+.dsh-ssh-search::placeholder{color:var(--ssh-faint)}
+.dsh-ssh-search:focus{border-color:var(--ssh-accent);background:var(--ssh-surface-3)}
+.dsh-ssh-chips-actions{display:flex;justify-content:flex-start}
 
 /* ------------------------------ buttons ---------------------------------- */
 .dsh-ssh-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:31px;padding:0 13px;border-radius:9px;border:1px solid var(--ssh-line);background:transparent;color:var(--ssh-soft);font:inherit;font-size:12px;font-weight:520;white-space:nowrap;cursor:pointer;transition:background .16s var(--ssh-ease),border-color .16s var(--ssh-ease),color .16s var(--ssh-ease),transform .16s var(--ssh-ease)}
@@ -1961,13 +2175,13 @@ window.__ModuleLoader__.load({
 .dsh-ssh-switcher{gap:10px}
 .dsh-ssh-switcher-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .dsh-ssh-chips{display:flex;gap:8px;flex-wrap:wrap}
-.dsh-ssh-chip{display:inline-flex;align-items:center;gap:8px;padding:8px 13px;border-radius:11px;border:1px solid var(--ssh-line-soft);background:var(--ssh-surface-2);color:var(--ssh-soft);font:inherit;font-size:12px;cursor:pointer;transition:border-color .16s var(--ssh-ease),background .16s var(--ssh-ease),color .16s var(--ssh-ease),transform .16s var(--ssh-ease)}
-.dsh-ssh-chip:hover:not(:disabled){border-color:var(--ssh-line);color:var(--ssh-ink);transform:translateY(-1px)}
-.dsh-ssh-chip.is-active{border-color:var(--ssh-accent);background:color-mix(in srgb,var(--ssh-accent) 12%,transparent);color:var(--ssh-ink);box-shadow:0 0 0 1px color-mix(in srgb,var(--ssh-accent) 35%,transparent) inset}
-.dsh-ssh-chip:disabled{opacity:.55;cursor:default}
-.dsh-ssh-chip-name{font-weight:600}
-.dsh-ssh-chip-addr{color:var(--ssh-muted);font-size:11px;font-family:var(--dsw-font-mono,ui-monospace,monospace)}
-.dsh-ssh-chip-cache{color:var(--ssh-faint);font-size:10px;letter-spacing:.04em;text-transform:uppercase}
+.dsh-ssh-host-chip{display:inline-flex;align-items:center;gap:8px;padding:8px 13px;border-radius:11px;border:1px solid var(--ssh-line-soft);background:var(--ssh-surface-2);color:var(--ssh-soft);font:inherit;font-size:12px;cursor:pointer;transition:border-color .16s var(--ssh-ease),background .16s var(--ssh-ease),color .16s var(--ssh-ease),transform .16s var(--ssh-ease)}
+.dsh-ssh-host-chip:hover:not(:disabled){border-color:var(--ssh-line);color:var(--ssh-ink);transform:translateY(-1px)}
+.dsh-ssh-host-chip.is-active{border-color:var(--ssh-accent);background:color-mix(in srgb,var(--ssh-accent) 12%,transparent);color:var(--ssh-ink);box-shadow:0 0 0 1px color-mix(in srgb,var(--ssh-accent) 35%,transparent) inset}
+.dsh-ssh-host-chip:disabled{opacity:.55;cursor:default}
+.dsh-ssh-host-chip-name{font-weight:600}
+.dsh-ssh-host-chip-addr{color:var(--ssh-muted);font-size:11px;font-family:var(--dsw-font-mono,ui-monospace,monospace)}
+.dsh-ssh-host-chip-cache{color:var(--ssh-faint);font-size:10px;letter-spacing:.04em;text-transform:uppercase}
 
 /* -------------------------------- tiles ---------------------------------- */
 .dsh-ssh-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
@@ -2226,6 +2440,8 @@ window.__ModuleLoader__.load({
         // Panel closing is host-owned: remember the context so the close
         // control can read `ctx.layout` when it is used, not when it mounts.
         pluginContext = ctx
+        // A new apply() can mean a rebuilt host bundle: re-resolve the service.
+        hostLayout = undefined
 
         // One seat that fails to mount must not take the other three down: a
         // thrown registration is logged and the rest still render.
