@@ -82,6 +82,22 @@ function textOf(node) {
   return node.children.map(textOf).join(' ')
 }
 
+/**
+ * First node in a shim tree that matches; depth-first, children in order.
+ * @param {object} node - shim element.
+ * @param {(node: object) => boolean} predicate - match test.
+ * @returns {object|undefined} the match.
+ */
+function findNode(node, predicate) {
+  if (node === null || node === undefined || typeof node !== 'object' || Array.isArray(node)) return undefined
+  if (predicate(node)) return node
+  for (const child of node.children ?? []) {
+    const hit = findNode(child, predicate)
+    if (hit !== undefined) return hit
+  }
+  return undefined
+}
+
 // ------------------------------------------------------------- loader shim
 // The polling effects arm intervals; a real interval would keep the process
 // alive forever, so the shim registers one-shot stubs instead.
@@ -184,6 +200,14 @@ check('page names the agent tools', /ssh_exec/.test(pageText), pageText.slice(0,
 check('page renders the sidebar title', pageText.includes('SSH'), pageText.slice(0, 40))
 check('page offers the host form entry point', pageText.includes('添加主机'), pageText.slice(0, 120))
 
+// Without a layout service the close control must stay inert, not throw: the
+// offline context and older hosts expose no `layout` object.
+const pageClose = findNode(pageTree, (node) => node.tag === 'button' && textOf(node).trim() === '关闭')
+check('page renders a close control', pageClose !== undefined, pageText.slice(0, 120))
+let inertThrew = false
+try { pageClose?.props?.onClick?.() } catch { inertThrew = true }
+check('close control stays inert without a layout service', inertThrew === false)
+
 // ------------------------------------- configured state: host list + editor
 const jsonResponse = (body) => ({ ok: true, text: async () => JSON.stringify(body) })
 const fleet = {
@@ -248,6 +272,9 @@ new Function('window', 'document', 'fetch', 'sessionStorage', 'require', source)
   globalThis.window.sessionStorage,
   request,
 )
+// The host layout service is what a panel close goes through: `null` means
+// the Conversation, so record every selection instead of faking a DOM.
+const layoutCalls = []
 const configuredMod = globalThis.__loaded.factory(request)
 configuredMod.apply({
   slots: {
@@ -256,6 +283,9 @@ configuredMod.apply({
       secondRegistrations.push({ options, component })
       return () => {}
     },
+  },
+  layout: {
+    selectPanel(panelId) { layoutCalls.push(panelId) },
   },
 })
 const configuredPage = secondRegistrations.find((entry) => entry.options.name === 'main')
@@ -272,6 +302,13 @@ check('configured page shows the host key panel', configuredText.includes('主�
 check('configured page offers forgetting a key', configuredText.includes('遗忘密钥'), configuredText.slice(0, 240))
 check('configured page lists recent mutations', configuredText.includes('最近变更') && configuredText.includes('docker compose restart'), configuredText.slice(0, 240))
 check('configured page lists recent commands', configuredText.includes('最近命令') && configuredText.includes('1234ms'), configuredText.slice(0, 240))
+
+// Closing hands `null` to the host layout: that selects the Conversation
+// panel without touching the current Session.
+const closeButton = findNode(configuredTree, (node) => node.tag === 'button' && textOf(node).trim() === '关闭')
+check('configured page renders the close control', closeButton !== undefined, configuredText.slice(0, 160))
+closeButton?.props?.onClick?.()
+check('close control returns to the conversation', layoutCalls.length === 1 && layoutCalls[0] === null, JSON.stringify(layoutCalls))
 
 // --------------------------------------------------------------- fleet view
 globalThis.__forceOverview = true

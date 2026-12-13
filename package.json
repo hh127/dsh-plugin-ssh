@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-ssh",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "description": "SSH console for DeepSeek Harness: one multiplexed connection per host, six Agent tools, host profiles and a live sidebar status widget.",
   "license": "MIT",

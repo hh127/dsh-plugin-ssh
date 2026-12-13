@@ -104,6 +104,8 @@ window.__ModuleLoader__.load({
       '保存中…': 'Saving…',
       保存主机: 'Save host',
       取消: 'Cancel',
+      关闭: 'Close',
+      '关闭面板（Esc）': 'Close panel (Esc)',
       '保存前自动备份为 hosts.yaml.bak': 'Backed up to hosts.yaml.bak before saving',
       '认证（私钥优先；也可直接存密码）': 'Auth (key first; a saved password also works)',
       登录密码: 'Login password',
@@ -210,6 +212,54 @@ window.__ModuleLoader__.load({
 
     /** Active client locale id; defaults to the zh-CN source copy. */
     let localeId = 'zh-CN'
+
+    /** Plugin context captured in `apply`; the layout service is read from it. */
+    let pluginContext = null
+
+    /** Cached host layout service: the only supported way off a `main` panel. */
+    let hostLayout = undefined
+
+    /**
+     * Resolve the host's layout service, caching the first hit. Read lazily so a
+     * service mounted after `apply`, or a host without one, stays harmless.
+     * @returns {object|undefined} the layout service, when the host exposes one.
+     */
+    function resolveLayout() {
+      if (hostLayout !== undefined) return hostLayout
+      if (pluginContext === null) return undefined
+      try {
+        const found = typeof pluginContext.get === 'function' ? pluginContext.get('layout') : undefined
+        if (found !== undefined) {
+          hostLayout = found
+          return found
+        }
+      } catch { /* the context does not expose the service through get */ }
+      try {
+        const found = pluginContext.layout
+        if (found !== undefined) {
+          hostLayout = found
+          return found
+        }
+      } catch { /* hosts without a layout service keep the button inert */ }
+      return undefined
+    }
+
+    /**
+     * Leave the console panel for the Conversation: the host reserves `null`
+     * for the Conversation and keeps the current Session. Inert, never fatal,
+     * when the host exposes no layout service.
+     * @returns {boolean} whether the panel selection was handed to the host.
+     */
+    function closePanel() {
+      const layout = resolveLayout()
+      if (layout === undefined || typeof layout.selectPanel !== 'function') return false
+      try {
+        layout.selectPanel(null)
+        return true
+      } catch {
+        return false
+      }
+    }
 
     function isEnglish() {
       return String(localeId).toLowerCase().startsWith('en')
@@ -805,11 +855,11 @@ window.__ModuleLoader__.load({
 
     /** Shared button factory: one visual language for every action. */
     function button(label, onClick, options = {}) {
-      const { variant, disabled, title, key } = options
+      const { variant, disabled, title, key, className: extra } = options
       return h('button', {
         type: 'button',
         key,
-        className: `dsh-ssh-btn${variant ? ` dsh-ssh-btn--${variant}` : ''}`,
+        className: `dsh-ssh-btn${variant ? ` dsh-ssh-btn--${variant}` : ''}${extra ? ` ${extra}` : ''}`,
         title,
         disabled: disabled === true,
         onClick,
@@ -1282,6 +1332,24 @@ window.__ModuleLoader__.load({
         if (configured) void loadHistory()
       }, [configured, selectedAlias, loadHistory])
 
+      // Esc leaves the panel the way the close button does. While the host
+      // form is open it is dismissed first, so the key never skips a draft.
+      useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+        const onKey = (event) => {
+          if (event.key !== 'Escape' || event.defaultPrevented) return
+          if (edit !== null) {
+            event.preventDefault()
+            setEdit(null)
+            setEditError('')
+            return
+          }
+          if (closePanel()) event.preventDefault()
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [edit])
+
       useEffect(() => {
         if (!configured || view !== 'overview') return
         let cancelled = false
@@ -1392,6 +1460,7 @@ window.__ModuleLoader__.load({
           button(busy === 'profile' ? '刷新中…' : '刷新画像', () => { void monitor.refresh('profile') }, { disabled: busy !== null || noHost }),
           button(busy === 'telemetry' ? '采样中…' : '采样刷新', () => { void monitor.refresh('telemetry') }, { disabled: busy !== null || noHost }),
           button(busy === 'disconnect' ? '断开中…' : '释放连接', () => { void monitor.disconnect() }, { variant: 'danger', disabled: busy !== null || noHost || host?.online !== true }),
+          button('关闭', () => { closePanel() }, { title: '关闭面板（Esc）', className: 'dsh-ssh-close' }),
         ),
       )
 
@@ -1845,6 +1914,8 @@ window.__ModuleLoader__.load({
 .dsh-ssh-meta-item{display:inline-flex;align-items:center;gap:6px}
 .dsh-ssh-meta-sep{color:var(--ssh-faint)}
 .dsh-ssh-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.dsh-ssh-close{margin-left:auto}
+@media (max-width:560px){.dsh-ssh-close{margin-left:0}}
 
 /* ------------------------------ buttons ---------------------------------- */
 .dsh-ssh-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:31px;padding:0 13px;border-radius:9px;border:1px solid var(--ssh-line);background:transparent;color:var(--ssh-soft);font:inherit;font-size:12px;font-weight:520;white-space:nowrap;cursor:pointer;transition:background .16s var(--ssh-ease),border-color .16s var(--ssh-ease),color .16s var(--ssh-ease),transform .16s var(--ssh-ease)}
@@ -2151,6 +2222,10 @@ window.__ModuleLoader__.load({
         // selects it. The icon id must equal the main key (the sidebar owns the
         // button and resolves its label from the panellist entry).
         const PANEL_ID = 'ssh-console'
+
+        // Panel closing is host-owned: remember the context so the close
+        // control can read `ctx.layout` when it is used, not when it mounts.
+        pluginContext = ctx
 
         // One seat that fails to mount must not take the other three down: a
         // thrown registration is logged and the rest still render.
