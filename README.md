@@ -43,7 +43,7 @@ npm install          # 唯一运行时依赖：ssh2
 
 ```text
 plugin_manager(action="install_bundle",
-               target="C:/Users/mrlin/Documents/deepseek-harness/default-workspace/dsh-plugin-ssh")
+               target="<上一步 clone 出来的目录，绝对路径>")
 ```
 
 安装后工具 `ssh_host / ssh_exec / ssh_docker / ssh_file / ssh_history / ssh_tunnel` 立即出现。若在 GUI 里没看到侧边栏状态条，刷新一次页面即可 —— 客户端包在页面加载时注入。
