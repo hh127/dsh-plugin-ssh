@@ -1,0 +1,63 @@
+# dsh-plugin-ssh — hosts.yaml 示例
+#
+# 两种配置方式等价，推荐第二种：
+#   A. 手工：把本文件复制为 ~/.dsh/ssh/hosts.yaml 后按需修改。
+#   B. 可视化：打开侧边栏 SSH 面板 →「主机配置」→「+ 添加主机」，表单保存即写入同一份
+#      hosts.yaml（保存前自动备份 hosts.yaml.bak，原子替换，无需重启）。
+#   * 插件只读取这一份文件；缺少时所有工具都会提示 "No hosts configured"。
+#   * 凭证永远不写明文：只写环境变量名（passwordEnv / passphraseEnv）或私钥路径（keyPath）。
+#   * 私钥文件本身由 ssh-agent / 系统权限保护；插件日志不会打印路径之外的任何凭证内容。
+#
+# 字段说明
+#   alias               必填。主机短名，同时也是 tools 的 host 参数取值。
+#   host  / hostname    必填，二选一。IP 或域名。
+#   port                默认 22。
+#   user                默认 root。
+#   label               可选。给侧边栏下拉框看的显示名。
+#   tags                可选。字符串数组或逗号串，仅用于检索/展示。
+#   keyPath             可选。私钥文件路径，支持 ~ 展开；与 passwordEnv 二选一。
+#   passphraseEnv       可选。读取该环境变量作为私钥口令。
+#   passwordEnv         可选。读取该环境变量作为登录密码（不推荐，优先 keyPath）。
+#   note                可选。人工备注，profile 工具会原样返回给 Agent。
+#   idleTimeoutMinutes  可选。单主机空闲回收时间，覆盖插件级 idleTimeoutMinutes。
+#   hostKeyPolicy       可选。tofu（默认，首次自动记录）/ strict（未信任即拒绝）/ off（不校验）。
+#
+# 另外两项全局设置
+#   defaultHost         可选。Agent 未指定 host 且侧边栏未选中主机时使用它。
+#   displayPathLength   可选。历史/日志里展示路径的最大长度，默认 68。
+#   hostKeyPolicy       可选。全局主机密钥策略，默认 tofu。
+#   redact              可选。输出脱敏开关，默认 true。
+
+defaultHost: nas
+displayPathLength: 68
+hostKeyPolicy: tofu
+redact: true
+
+hosts:
+  - alias: nas
+    host: 192.168.1.10
+    port: 22
+    user: root
+    keyPath: ~/.ssh/id_ed25519
+    tags: [nas, storage, lan]
+    label: 家庭 NAS
+    idleTimeoutMinutes: 10
+    hostKeyPolicy: strict
+    note: 主要数据盘在 /data，容器都跑在 /opt/stacks 下的 compose 工程里。
+
+  - alias: web-prod
+    host: web.example.com
+    port: 2222
+    user: deploy
+    keyPath: ~/.ssh/web-prod_ed25519
+    passphraseEnv: DSH_SSH_WEB_PROD_PASSPHRASE
+    tags: [prod, web]
+    label: 生产 Web
+    note: 变更操作前先确认是否在发布窗口内。
+
+  - alias: dev-box
+    host: 10.0.0.21
+    user: dev
+    passwordEnv: DSH_SSH_DEV_BOX_PASSWORD
+    tags: dev
+    label: 开发机

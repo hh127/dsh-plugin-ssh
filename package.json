@@ -1,0 +1,80 @@
+{
+  "name": "dsh-plugin-ssh",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "SSH console for DeepSeek Harness: one multiplexed connection per host, six Agent tools, host profiles and a live sidebar status widget.",
+  "license": "MIT",
+  "author": "mrlin (https://github.com/hh127)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hh127/dsh-plugin-ssh.git"
+  },
+  "homepage": "https://github.com/hh127/dsh-plugin-ssh#readme",
+  "bugs": {
+    "url": "https://github.com/hh127/dsh-plugin-ssh/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "ssh",
+    "sftp",
+    "docker",
+    "remote-ops"
+  ],
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "src",
+    "locale",
+    "icon.svg",
+    "docs",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "hosts.example.yaml"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.3 <0.3.0",
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ssh2": "1.17.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    },
+    "manifestVersion": 1
+  },
+  "scripts": {
+    "test": "node test/run-all.mjs",
+    "test:e2e": "node test/run-e2e.mjs",
+    "test:unit": "node --test test/*.test.js",
+    "preview": "node test/preview.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "preview:en": "node test/preview.mjs --en"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/ssh2": "^1.15.1",
+    "typescript": "^5.6.3"
+  }
+}

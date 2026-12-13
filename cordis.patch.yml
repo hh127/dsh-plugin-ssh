@@ -1,0 +1,17 @@
+# dsh-plugin-ssh bundle patch.
+#
+# One insert row mounts the plugin for the whole profile. The row id is stable so
+# a later version of this bundle can keep addressing the same entry, and the
+# `config` block is the only place tunables live (see index.js `apply(ctx, config)`).
+- insert:
+    - id: dsh-ssh
+      name: 'dsh-plugin-ssh'
+      config:
+        idleTimeoutMinutes: 5
+        execTimeoutSeconds: 15
+        telemetryIntervalSeconds: 8
+        dockerIntervalSeconds: 45
+        # Parallel commands per SSH connection; execs above this wait for a slot
+        # instead of piling up multiplexed channels.
+        maxChannelsPerHost: 8
+        channelWaitMs: 30000

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "SSH console",
+    "description": "Multiplexed SSH/SFTP connections to your servers and NAS, five Agent tools, cached host profiles, plus a sidebar SSH console page with live resource monitoring.",
+    "detail": "docs/DETAIL.md"
+  }
+}

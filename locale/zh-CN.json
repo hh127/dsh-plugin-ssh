@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "SSH 运维控制台",
+    "description": "面向服务器与 NAS 的多路复用 SSH/SFTP 连接、5 个 Agent 工具、主机画像缓存，以及侧边栏 SSH 控制台页面与实时资源监控。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,62 @@
+# Changelog
+
+## 1.0.0 — 2026-12-13
+
+首个公开发布版本（GitHub）。
+
+### 修复
+- **客户端四个插槽一个都不出现**：`apply(ctx)` 里直接读 `ctx.locale` 触发 Cordis 严格注入错误（`cannot get property "locale" without inject`），异常被运行时 `logger.error` 吞掉，后续 `ctx.slots.inject/register` 全部没执行。改为先 `ctx.get('locale')`、再回退 `ctx.locale`，并整体 try/catch 兜底。
+- **known-hosts 写入崩溃**：`src/known-hosts.js` 中对象字面量后紧跟 `(this.records).set(...)`，ASI 把括号当成函数调用，运行时报 `TypeError: ... is not a function`；补分号并改为独立语句。
+- **`/ssh/api/*` 全部 404**：`apply` 执行时 `webServer` 服务尚未就绪，`ctx.get('webServer')` 得到 `undefined`，路由没注册。改为 `ctx.inject(['webServer'], webCtx => webCtx.effect(() => registerApi(...)))`。
+
+### 变更
+- 版本 `0.3.0` → `1.0.0`；去掉 `private`，补齐 `license` / `repository` / `homepage` / `bugs` / `keywords`。
+- 新增 `LICENSE`（MIT）、`.gitignore`、`.gitattributes`。
+- 客户端 `dsh.client.inject` 收敛为 `dsh-client-locale`、`dsh-client-ui-layout`、`dsh-client-ui-sidebar` 三项（`dsh-client-ui-slots` 不在客户端入口图里，移除）。
+
+### 移除
+- 排查期间加入的临时探针：客户端 beacon、宿主 `GET /probe` 路由与 `host-boot.log` 追踪代码。
+
+## 0.3.0 — 2026-12-13
+
+### 新增
+- **界面国际化（E5）**：控制台与侧边栏状态条跟随 DSH 客户端 locale（English / 简体中文）。
+  文案在 `h()` 包装层做整串映射（157 条静态文案 + 12 条计数模板），命令、路径与文件内容原样透传；
+  由 `ctx.locale.getLocale()` / `subscribe()` 驱动，缺少 locale 服务时回退简中。
+- 预览新增英文模式：`npm run preview:en` → `test/preview-en.html` 与 `docs/images/console-en.png`。
+- `tsconfig.json`（`allowJs/checkJs/strict`）与 `npm run typecheck`；devDependencies 增 `typescript`、`@types/node`、`@types/ssh2`（F1）。
+- `.github/workflows/ci.yml`：Node 20/22 矩阵执行 typecheck + `npm test` + `npm run test:e2e`（F3）。
+
+### 变更
+- 版本 `0.2.0` → `0.3.0`。
+
+### 说明
+- 开发机当前离线（npm registry 不可达），`npm run typecheck` 的本地实跑留待联网环境；CI 已编排该步骤。
+
+## 0.2.0 — 2026-12-13
+
+### 新增
+- **控制台操作台**：快捷命令（变更类二次确认）、容器操作（列出 / 日志 / 重启 / 停止）、文件浏览（SFTP 目录列表 + 只读预览）。
+- **批量操作**：主机配置表支持多选，批量刷新画像、批量断开连接（`POST /batch`）。
+- **趋势曲线**：每主机保留最近 60 次 CPU/内存采样（纯内存，不落盘），页面新增「最近 60 次采样」小节。
+- **命令历史**：`GET /history` + 页面「最近命令」时间线（exit 徽章、耗时、主机），切换主机自动重载。
+- **测试脚本化**：`npm test`（`test/run-all.mjs`）、`npm run test:e2e`（`test/run-e2e.mjs`，自动起停 fake SSH server）、`npm run preview`。
+- 新增 API：`GET /history`、`POST /docker`、`POST /files`、`POST /exec`、`POST /batch`。
+
+### 修复
+- 预览渲染器不再把 `<svg>` 当空元素，趋势曲线可以截图核对。
+- README 测试步骤改为 `npm test` / `npm run test:e2e`（与真实脚本一致）。
+
+## 0.1.6 — 2026-12-12
+
+### 新增
+- `ssh_tunnel`：本地端口转发，多跳共享单连接，空闲 TTL 回收。
+- `ssh_file action="transfer"` 支持 `resume: true` 断点续传。
+- `ssh_docker action="logs"`：docker logs 流式落盘 + `log_id` + 头尾摘录。
+- `ssh_history action="jobs"`：列出后台任务。
+
+### 变更
+- 主机密钥校验（TOFU / strict / off）+ `known_hosts.json`。
+- 输出敏感信息脱敏（私钥、Authorization、URL 凭据、password/token 等键）。
+- 高危命令判定 + 审计日志（`logs/audit-*.jsonl`）。
+- 主机配置可视化编辑（`POST /config`，写前备份、stamp 冲突 409）。
