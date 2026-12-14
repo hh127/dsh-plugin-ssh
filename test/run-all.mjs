@@ -27,6 +27,7 @@ const unitFiles = [
 ]
 const scripts = [
   'test/config-store.mjs',
+  'test/api-ui.mjs',
   'test/secrets.mjs',
   'test/known-hosts.mjs',
   'test/redact.mjs',

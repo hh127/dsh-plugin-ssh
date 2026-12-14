@@ -207,7 +207,10 @@ window.__ModuleLoader__.load({
       '关闭面板（Esc）': 'Close panel (Esc)',
       '显示全部': 'Show all',
       '关闭状态卡': 'Dismiss card',
-      '关闭状态卡（刷新后恢复）': 'Dismiss card (returns after reload)',
+      '关闭状态卡（可在 SSH 控制台重新打开）': 'Dismiss card (reopen it in the SSH console)',
+      界面: 'Appearance',
+      '在侧栏底部显示状态卡': 'Show the status card above Settings',
+      '关闭后刷新和重启都保持，勾选即可恢复': 'Stays off across reloads and restarts; tick to bring it back',
       信任此指纹: 'Trust this fingerprint',
       最近变更: 'Recent changes',
     }
@@ -407,23 +410,45 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Visibility of the footer strip for this page load. Dismissing it empties
-     * the slot instead of leaving a dead control behind; a reload brings it back.
+     * Whether the footer strip is shown.
+     *
+     * The choice is a preference, not a per-load state: it is written to
+     * `~/.dsh/ssh/ui.json` through the API, so it survives a reload and a
+     * restart. `null` means "not read from the host yet"; callers treat that as
+     * visible, so a failed read never hides the strip on its own.
      */
-    const stripHidden = { value: false, listeners: new Set() }
-    function setStripHidden(hidden) {
-      if (stripHidden.value === hidden) return
-      stripHidden.value = hidden
-      for (const listener of stripHidden.listeners) listener()
+    const statusBar = { value: null, listeners: new Set() }
+    function setStatusBar(visible) {
+      if (statusBar.value === visible) return
+      statusBar.value = visible
+      for (const listener of statusBar.listeners) listener()
     }
-    function useStripHidden() {
-      const [hidden, setHidden] = useState(stripHidden.value)
+    function useStatusBar() {
+      const [visible, setVisible] = useState(statusBar.value)
       useEffect(() => {
-        const listener = () => setHidden(stripHidden.value)
-        stripHidden.listeners.add(listener)
-        return () => stripHidden.listeners.delete(listener)
+        const listener = () => setVisible(statusBar.value)
+        statusBar.listeners.add(listener)
+        return () => statusBar.listeners.delete(listener)
       }, [])
-      return hidden
+      return statusBar.value
+    }
+    /** One shared read of the stored preference; a failure retries next mount. */
+    let statusBarLoad = null
+    function loadStatusBar() {
+      if (statusBarLoad === null) {
+        statusBarLoad = request('/ui').then((payload) => {
+          setStatusBar(payload?.ui?.statusBar !== false)
+        }).catch(() => {
+          statusBarLoad = null
+          if (statusBar.value === null) setStatusBar(true)
+        })
+      }
+      return statusBarLoad
+    }
+    /** Show or hide the strip and remember the choice on this computer. */
+    function rememberStatusBar(visible) {
+      setStatusBar(visible)
+      return request('/ui', { statusBar: visible }).catch(() => undefined)
     }
 
     /**
@@ -1018,7 +1043,13 @@ window.__ModuleLoader__.load({
     /** Compact strip above Settings: one host, four numbers, one chevron. */
     function MonitorStrip(props) {
       const wide = props?.wide !== false
-      const hidden = useStripHidden()
+      const visible = useStatusBar()
+      const hidden = visible === false
+      // One shared read of the stored preference; the console page writes it
+      // back, so a change on either side is reflected everywhere.
+      useEffect(() => {
+        if (statusBar.value === null) void loadStatusBar()
+      }, [])
       const monitor = useMonitor(!hidden)
       const open = usePopoverOpen()
       const hosts = monitor.state.payload?.hosts ?? []
@@ -1082,12 +1113,12 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button',
           className: 'dsh-ssh-strip-close',
-          title: '关闭状态卡（刷新后恢复）',
+          title: '关闭状态卡（可在 SSH 控制台重新打开）',
           'aria-label': '关闭状态卡',
           onClick: (event) => {
             if (event !== undefined && typeof event.stopPropagation === 'function') event.stopPropagation()
             setPopover(false)
-            setStripHidden(true)
+            void rememberStatusBar(false)
           },
         }, '×'),
       )
@@ -1457,6 +1488,13 @@ window.__ModuleLoader__.load({
       }, [])
 
       useEffect(() => { void loadConfig() }, [loadConfig])
+      // The footer strip's visibility is a stored preference shared with that
+      // widget: the page seeds it from /state once, then its switch owns it.
+      const stripShown = useStatusBar() !== false
+      useEffect(() => {
+        const stored = monitor.state.payload?.ui?.statusBar
+        if (statusBar.value === null && typeof stored === 'boolean') setStatusBar(stored)
+      }, [monitor.state.payload])
       const payload = monitor.state.payload
       const hosts = payload?.hosts ?? []
       const configured = payload?.configured === true
@@ -2116,14 +2154,36 @@ window.__ModuleLoader__.load({
           )
         : null
 
+      // The footer strip can be dismissed from its own ×, which would leave no
+      // way back — this switch is the way back, and it shows the stored value
+      // even when the strip itself is hidden.
+      const prefs = h('section', { className: 'dsh-ssh-surface dsh-ssh-prefs' },
+        h('div', { className: 'dsh-ssh-surface-head' },
+          h('div', { className: 'dsh-ssh-surface-head-main' },
+            h('h2', { className: 'dsh-ssh-surface-title' }, '界面'),
+            h('span', { className: 'dsh-ssh-hint-inline' }, 'ui.json'),
+          ),
+        ),
+        h('label', { className: 'dsh-ssh-switch' },
+          h('input', {
+            type: 'checkbox',
+            className: 'dsh-ssh-switch-input',
+            checked: stripShown,
+            onChange: (event) => { void rememberStatusBar(event?.target?.checked !== false) },
+          }),
+          h('span', { className: 'dsh-ssh-switch-label' }, '在侧栏底部显示状态卡'),
+          h('span', { className: 'dsh-ssh-hint-inline' }, '关闭后刷新和重启都保持，勾选即可恢复'),
+        ),
+      )
+
       return h('div', { className: 'dsh-ssh-page', ref: pageRef },
         h('div', { className: 'dsh-ssh-live', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, liveText),
         hero,
         keyBanner,
         onboard,
         configured && view === 'overview'
-          ? fleetPanel
-          : [switchHost, metrics, trend, ops, detail, keyPanel, exits, auditPanel, timeline, hostConfig],
+          ? [fleetPanel, prefs]
+          : [switchHost, metrics, trend, ops, detail, keyPanel, exits, auditPanel, timeline, prefs, hostConfig],
         h('footer', { className: 'dsh-ssh-foot' }, 'ssh_host · ssh_exec · ssh_docker · ssh_file · ssh_history'),
       )
     }
@@ -2431,6 +2491,14 @@ window.__ModuleLoader__.load({
 .dsh-ssh-pop-foot{display:flex;gap:8px;flex-wrap:wrap;padding-top:2px}
 .dsh-ssh-pop-foot .dsh-ssh-btn{height:28px;font-size:11px;padding:0 10px}
 .dsh-ssh-pop-dismiss{margin-left:auto}
+.dsh-ssh-prefs .dsh-ssh-surface-head-main{gap:8px}
+.dsh-ssh-switch{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 0;cursor:pointer;user-select:none}
+.dsh-ssh-switch-input{flex:none;appearance:none;-webkit-appearance:none;position:relative;width:34px;height:20px;margin:0;border-radius:999px;border:1px solid var(--ssh-line);background:var(--ssh-surface-3);cursor:pointer;transition:background .16s var(--ssh-ease),border-color .16s var(--ssh-ease)}
+.dsh-ssh-switch-input::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--ssh-muted);transition:transform .16s var(--ssh-ease),background .16s var(--ssh-ease)}
+.dsh-ssh-switch-input:checked{background:var(--ssh-accent);border-color:transparent}
+.dsh-ssh-switch-input:checked::after{transform:translateX(14px);background:#fff}
+.dsh-ssh-switch-input:focus-visible{outline:2px solid var(--ssh-accent);outline-offset:2px}
+.dsh-ssh-switch-label{font-size:12px;font-weight:600;color:var(--ssh-ink)}
 
 /* ------------------------------- responsive ------------------------------ */
 @media (max-width:820px){.dsh-ssh-columns{grid-template-columns:1fr}.dsh-ssh-page{padding:20px 16px 32px}.dsh-ssh-thead,.dsh-ssh-trow{grid-template-columns:22px minmax(76px,1fr) minmax(110px,1.2fr) 66px 50px auto}.dsh-ssh-thead .dsh-ssh-tcell-tags,.dsh-ssh-trow .dsh-ssh-tcell-tags{display:none}}

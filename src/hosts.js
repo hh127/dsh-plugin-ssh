@@ -19,6 +19,9 @@ import { ConfigError, contentStamp, expandHome, parseConfigDocument, readTextIfP
 /** Default SSH port. */
 const DEFAULT_PORT = 22
 
+/** Console preferences before the user changes one. */
+const DEFAULT_UI = { statusBar: true }
+
 /**
  * Reduce an alias to a portable file-name stem.
  * @param {string} alias - configured alias.
@@ -186,6 +189,8 @@ export class HostStore {
     this.configJsonPath = join(this.root, 'hosts.json')
     /** Selected-host state. */
     this.statePath = join(this.root, 'state.json')
+    /** Console preferences: what the widget shows, never what a host needs. */
+    this.uiPath = join(this.root, 'ui.json')
     /** Profile cache directory. */
     this.profilesDir = join(this.root, 'profiles')
     /** Log directory. */
@@ -425,6 +430,39 @@ export class HostStore {
       // `hasPassword` is the only trace of a saved password the API exposes.
       hosts: configuration.hosts.map(host => ({ ...hostToRow(host), hasPassword: withPassword.has(host.alias) })),
     }
+  }
+
+  /**
+   * Read the console preferences.
+   *
+   * A missing or unreadable file means "everything visible": a corrupt
+   * preference file must never hide a control the user did not hide.
+   * @returns {Promise<{statusBar: boolean}>} preferences.
+   */
+  async readUi() {
+    const text = await readTextIfPresent(this.uiPath)
+    if (text === undefined) return { ...DEFAULT_UI }
+    try {
+      const parsed = JSON.parse(text)
+      const row = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+      return { statusBar: row.statusBar !== false }
+    } catch {
+      return { ...DEFAULT_UI }
+    }
+  }
+
+  /**
+   * Persist one console preference, merged into the file on disk.
+   * @param {{statusBar?: boolean}} [patch] - preference patch.
+   * @returns {Promise<{statusBar: boolean}>} the stored preferences.
+   */
+  async writeUi(patch = {}) {
+    const current = await this.readUi()
+    const next = {
+      statusBar: typeof patch.statusBar === 'boolean' ? patch.statusBar : current.statusBar,
+    }
+    await writeJsonAtomic(this.uiPath, next)
+    return next
   }
 
   /**

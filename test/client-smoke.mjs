@@ -223,7 +223,10 @@ const fleet = {
   intervalMs: 8000,
   live: [],
 }
-const configuredFetch = async (url) => {
+/** Every request the client makes, so a preference write can be asserted. */
+const fetchCalls = []
+const configuredFetch = async (url, init) => {
+  fetchCalls.push({ url: String(url), init })
   const target = String(url)
   if (target.includes('/config')) {
     return jsonResponse({
@@ -464,6 +467,22 @@ dismiss?.props?.onClick?.({ stopPropagation() {} })
 resetHooks()
 const hiddenTree = await renderToTree(stripEntry.component, { size: 16, active: true, wide: true })
 check('dismissing the footer strip empties the slot', hiddenTree === null, String(hiddenTree))
+
+// The dismissal is a preference, not a page-load state: it must reach the API.
+const uiCalls = fetchCalls.filter((call) => call.url.endsWith('/ui'))
+check('dismissing writes the preference to the API',
+  uiCalls.some((call) => call.init?.method === 'POST' && String(call.init.body).includes('"statusBar":false')),
+  JSON.stringify(uiCalls.map((call) => call.init?.method)))
+
+// The console carries the switch that brings the card back.
+resetHooks()
+const pageAfterDismiss = await renderToTree(fleetRegistrations.filter((entry) => entry.options.name === 'main').at(-1).component, {})
+const stripSwitch = findNode(pageAfterDismiss, (node) => node.tag === 'input' && String(node.props?.className ?? '').includes('dsh-ssh-switch-input'))
+check('console offers a persistent strip switch', stripSwitch !== undefined && stripSwitch.props.checked === false, JSON.stringify(stripSwitch?.props))
+stripSwitch?.props?.onChange?.({ target: { checked: true } })
+resetHooks()
+const restoredTree = await renderToTree(stripEntry.component, { size: 16, active: true, wide: true })
+check('the console switch brings the strip back', restoredTree !== null && textOf(restoredTree).includes('CPU'), textOf(restoredTree).slice(0, 80))
 
 console.log('')
 console.log(fail === 0 ? `${pass}/${pass + fail} client checks passed` : `${pass}/${pass + fail} checks passed, ${fail} failed`)

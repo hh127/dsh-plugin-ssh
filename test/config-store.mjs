@@ -186,6 +186,19 @@ check('rename keeps the console flag in sync', (await store.describe()).hosts.fi
 await store.removeHost('pw-renamed')
 check('delete removes the stored password', (await store.secrets.get('pw-renamed')) === undefined)
 
+// ------------------------------------------------------- console preferences
+// The strip switch is a preference file, not host config: writing it must not
+// touch hosts.yaml, and a corrupt file must fall back to "everything visible".
+check('preferences default to visible', JSON.stringify(await store.readUi()) === JSON.stringify({ statusBar: true }))
+check('preferences never appear in hosts.yaml', (await readFile(store.configPath, 'utf8')).includes('statusBar') === false)
+const savedUi = await store.writeUi({ statusBar: false })
+check('writeUi returns the stored value', savedUi.statusBar === false)
+check('writeUi lands in ui.json', JSON.parse(await readFile(store.uiPath, 'utf8')).statusBar === false)
+check('preferences survive a new store instance', (await new HostStore({ homeDir: home }).readUi()).statusBar === false)
+await writeFile(store.uiPath, '{not json', 'utf8')
+check('a corrupt preference file falls back to visible', (await store.readUi()).statusBar === true)
+check('host config is untouched by preference writes', (await store.load(true)).hosts.some((entry) => entry.alias === 'race-a'))
+
 await removeDir(home, { recursive: true, force: true })
 console.log('')
 console.log(`${pass}/${pass + fail} config store checks passed`)

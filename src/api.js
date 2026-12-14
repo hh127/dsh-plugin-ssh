@@ -170,6 +170,9 @@ export function registerApi(options) {
               configPath: options.store.configPath,
               intervalMs: options.intervalMs ?? 8000,
               live: options.pool.stats(),
+              // Console preferences: the console page renders them and the
+              // footer strip reads the same file, so both stay in step.
+              ui: await options.store.readUi(),
             })
             return
           }
@@ -228,6 +231,10 @@ export function registerApi(options) {
           }
           if (route === '/config') {
             sendJson(res, 200, { config: await options.store.describe() })
+            return
+          }
+          if (route === '/ui') {
+            sendJson(res, 200, { ui: await options.store.readUi() })
             return
           }
           if (route === '/jobs') {
@@ -307,6 +314,16 @@ export function registerApi(options) {
             return
           }
           const alias = typeof body.host === 'string' && body.host !== '' ? body.host : host
+          if (route === '/ui') {
+            // Only a boolean is a preference; anything else is a typo we must
+            // not persist as "hidden".
+            if (typeof body.statusBar !== 'boolean') {
+              sendJson(res, 400, { error: 'statusBar must be a boolean' })
+              return
+            }
+            sendJson(res, 200, { ok: true, ui: await options.store.writeUi({ statusBar: body.statusBar }) })
+            return
+          }
           if (route === '/select') {
             if (alias === undefined) {
               sendJson(res, 400, { error: 'select needs a host' })
