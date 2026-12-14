@@ -454,6 +454,17 @@ check('english locale keeps command literals intact', enText.includes('docker ps
 const cjkLeft = [...new Set(enText.match(/[\u4e00-\u9fff][^\n]{0,30}/g) ?? [])]
 check('english locale leaves no hard-coded Chinese chrome', cjkLeft.every((item) => item.startsWith('Docker 宿主机')), JSON.stringify(cjkLeft.slice(0, 8)))
 
+// ------------------------------------------- dismissing the footer strip
+resetHooks()
+const stripEntry = fleetRegistrations.find((entry) => entry.options.name === 'sidebar.footer.action')
+const stripTree = await renderToTree(stripEntry.component, { size: 16, active: true, wide: true })
+const dismiss = findNode(stripTree, (node) => node.tag === 'button' && String(node.props?.className ?? '').includes('dsh-ssh-strip-close'))
+check('footer strip offers a dismiss control', dismiss !== undefined, textOf(stripTree).slice(0, 80))
+dismiss?.props?.onClick?.({ stopPropagation() {} })
+resetHooks()
+const hiddenTree = await renderToTree(stripEntry.component, { size: 16, active: true, wide: true })
+check('dismissing the footer strip empties the slot', hiddenTree === null, String(hiddenTree))
+
 console.log('')
 console.log(fail === 0 ? `${pass}/${pass + fail} client checks passed` : `${pass}/${pass + fail} checks passed, ${fail} failed`)
 if (fail > 0) process.exitCode = 1

@@ -206,6 +206,8 @@ window.__ModuleLoader__.load({
       关闭: 'Close',
       '关闭面板（Esc）': 'Close panel (Esc)',
       '显示全部': 'Show all',
+      '关闭状态卡': 'Dismiss card',
+      '关闭状态卡（刷新后恢复）': 'Dismiss card (returns after reload)',
       信任此指纹: 'Trust this fingerprint',
       最近变更: 'Recent changes',
     }
@@ -402,6 +404,26 @@ window.__ModuleLoader__.load({
         return () => popover.listeners.delete(listener)
       }, [])
       return open
+    }
+
+    /**
+     * Visibility of the footer strip for this page load. Dismissing it empties
+     * the slot instead of leaving a dead control behind; a reload brings it back.
+     */
+    const stripHidden = { value: false, listeners: new Set() }
+    function setStripHidden(hidden) {
+      if (stripHidden.value === hidden) return
+      stripHidden.value = hidden
+      for (const listener of stripHidden.listeners) listener()
+    }
+    function useStripHidden() {
+      const [hidden, setHidden] = useState(stripHidden.value)
+      useEffect(() => {
+        const listener = () => setHidden(stripHidden.value)
+        stripHidden.listeners.add(listener)
+        return () => stripHidden.listeners.delete(listener)
+      }, [])
+      return hidden
     }
 
     /**
@@ -996,7 +1018,8 @@ window.__ModuleLoader__.load({
     /** Compact strip above Settings: one host, four numbers, one chevron. */
     function MonitorStrip(props) {
       const wide = props?.wide !== false
-      const monitor = useMonitor(true)
+      const hidden = useStripHidden()
+      const monitor = useMonitor(!hidden)
       const open = usePopoverOpen()
       const hosts = monitor.state.payload?.hosts ?? []
       const configured = monitor.state.payload?.configured === true
@@ -1012,19 +1035,27 @@ window.__ModuleLoader__.load({
         ? 'dsh-plugin-ssh — no host configured'
         : `${host.label} (${host.user}@${host.host}:${host.port}) · ${dot === 'online' ? 'live' : 'cached'}`
 
-      const metric = (label, value) => h('span', { className: 'dsh-ssh-strip-metric', key: label },
+      const metric = (label, value, full) => h('span', {
+        className: 'dsh-ssh-strip-metric',
+        key: label,
+        'data-metric': label.toLowerCase(),
+        title: full ?? `${label} ${value}`,
+      },
         h('span', { className: 'dsh-ssh-strip-metric-label' }, label),
         h('span', { className: 'dsh-ssh-strip-metric-value' }, value),
       )
 
-      return h('button', {
-        type: 'button',
-        className: `dsh-ssh-strip${open ? ' is-open' : ''}`,
-        title,
-        'aria-expanded': open,
-        'aria-label': `SSH monitor ${host?.alias ?? 'none'}`,
-        onClick: () => { setPopover(!open) },
-      },
+      if (hidden) return null
+
+      return h('div', { className: 'dsh-ssh-strip-wrap' },
+        h('button', {
+          type: 'button',
+          className: `dsh-ssh-strip${open ? ' is-open' : ''}`,
+          title,
+          'aria-expanded': open,
+          'aria-label': `SSH monitor ${host?.alias ?? 'none'}`,
+          onClick: () => { setPopover(!open) },
+        },
         h('span', { className: 'dsh-ssh-strip-mark' },
           h('span', { className: 'dsh-ssh-dot', 'data-state': dot }),
         ),
@@ -1036,8 +1067,10 @@ window.__ModuleLoader__.load({
           wide
             ? h('span', { className: 'dsh-ssh-strip-metrics' },
                 metric('CPU', typeof cpu === 'number' ? `${Math.round(cpu)}%` : '—'),
-                metric('RAM', mem !== undefined ? `${formatMb(mem.usedMb)}/${formatMb(mem.totalMb)}` : '—'),
-                metric('Disk', typeof disk?.usedPct === 'number' ? `${Math.round(disk.usedPct)}%` : '—'),
+                metric('RAM', mem !== undefined ? formatMb(mem.usedMb) : '—',
+                  mem !== undefined ? `RAM ${formatMb(mem.usedMb)} / ${formatMb(mem.totalMb)}` : undefined),
+                metric('Disk', typeof disk?.usedPct === 'number' ? `${Math.round(disk.usedPct)}%` : '—',
+                  disk !== undefined ? `${disk.mount} ${Math.round(disk.usedPct ?? 0)}% · ${disk.availableGb ?? '—'}G free` : undefined),
                 h('span', { className: 'dsh-ssh-strip-docker', title: 'Docker' }, dockerText),
               )
             : h('span', { className: 'dsh-ssh-strip-metrics' },
@@ -1045,6 +1078,18 @@ window.__ModuleLoader__.load({
               ),
         ),
         h('span', { className: 'dsh-ssh-strip-chevron', 'aria-hidden': 'true' }, '›'),
+        ),
+        h('button', {
+          type: 'button',
+          className: 'dsh-ssh-strip-close',
+          title: '关闭状态卡（刷新后恢复）',
+          'aria-label': '关闭状态卡',
+          onClick: (event) => {
+            if (event !== undefined && typeof event.stopPropagation === 'function') event.stopPropagation()
+            setPopover(false)
+            setStripHidden(true)
+          },
+        }, '×'),
       )
     }
 
@@ -1193,6 +1238,7 @@ window.__ModuleLoader__.load({
             button(busy === 'profile' ? '刷新中…' : '刷新画像', () => { void monitor.refresh('profile') }, { disabled: busy !== null || host === undefined }),
             button(busy === 'telemetry' ? '采样中…' : '采样刷新', () => { void monitor.refresh('telemetry') }, { disabled: busy !== null || host === undefined }),
             button(busy === 'disconnect' ? '断开中…' : '释放连接', () => { void monitor.disconnect() }, { variant: 'danger', disabled: busy !== null || host === undefined || host?.online !== true }),
+            button('关闭', () => { setPopover(false) }, { className: 'dsh-ssh-pop-dismiss' }),
           ),
         ),
       )
@@ -2294,6 +2340,12 @@ window.__ModuleLoader__.load({
 
 /* ============================ sidebar strip ============================== */
 .dsh-ssh-strip{display:flex;align-items:center;gap:10px;width:100%;min-width:0;padding:8px 9px;border:0;border-radius:10px;background:transparent;color:var(--ssh-ink);font:inherit;cursor:pointer;text-align:left;transition:background .16s var(--ssh-ease)}
+.dsh-ssh-strip-wrap{display:flex;align-items:center;gap:2px;min-width:0;width:100%;container-type:inline-size}
+.dsh-ssh-strip-wrap .dsh-ssh-strip{flex:1 1 auto;width:auto;min-width:0}
+.dsh-ssh-strip-close{flex:none;display:flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:6px;background:transparent;color:var(--ssh-faint);font-size:14px;line-height:1;cursor:pointer;opacity:.5;transition:opacity .16s var(--ssh-ease),background .16s var(--ssh-ease),color .16s var(--ssh-ease)}
+.dsh-ssh-strip-wrap:hover .dsh-ssh-strip-close,.dsh-ssh-strip-close:focus-visible{opacity:1}
+.dsh-ssh-strip-close:active{background:var(--ssh-surface-3)}
+.dsh-ssh-strip-close:hover{background:var(--ssh-surface-3);color:var(--ssh-ink)}
 .dsh-ssh-strip:hover,.dsh-ssh-strip.is-open{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.13))}
 .dsh-ssh-strip:focus-visible{outline:2px solid var(--ssh-accent);outline-offset:-2px}
 .dsh-ssh-strip-mark{flex:none;display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:7px;background:var(--ssh-surface-3)}
@@ -2304,10 +2356,12 @@ window.__ModuleLoader__.load({
 .dsh-ssh-strip-tag[data-state="online"]{color:var(--ssh-ok);background:rgba(47,196,141,.14)}
 .dsh-ssh-strip-tag[data-state="unknown"]{color:var(--ssh-warn);background:rgba(224,168,56,.14)}
 .dsh-ssh-strip-tag[data-state="error"]{color:var(--ssh-danger);background:rgba(240,106,106,.14)}
-.dsh-ssh-strip-metrics{display:flex;align-items:center;gap:9px;min-width:0;overflow:hidden;white-space:nowrap;font-size:10.5px;color:var(--ssh-muted)}
-.dsh-ssh-strip-metric{display:inline-flex;align-items:baseline;gap:4px;min-width:0}
-.dsh-ssh-strip-metric-label{font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--ssh-faint)}
-.dsh-ssh-strip-metric-value{font-variant-numeric:tabular-nums;color:var(--ssh-soft);font-size:10.5px}
+.dsh-ssh-strip-metrics{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;white-space:nowrap;font-size:10.5px;color:var(--ssh-muted)}
+.dsh-ssh-strip-metric{display:inline-flex;align-items:baseline;gap:4px;min-width:0;flex:0 0 auto}
+.dsh-ssh-strip-metric-label{flex:none;font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--ssh-faint)}
+.dsh-ssh-strip-metric-value{white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--ssh-soft);font-size:10.5px}
+@container (max-width:340px){.dsh-ssh-strip-metric[data-metric="disk"]{display:none}}
+@container (max-width:270px){.dsh-ssh-strip-docker{display:none}}
 .dsh-ssh-strip-docker{flex:none;padding:0 6px;height:15px;display:inline-flex;align-items:center;border-radius:999px;background:var(--ssh-surface-3);font-size:9.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--ssh-muted)}
 .dsh-ssh-strip-chevron{flex:none;font-size:14px;line-height:1;color:var(--ssh-faint);transition:transform .16s var(--ssh-ease)}
 .dsh-ssh-strip.is-open .dsh-ssh-strip-chevron{transform:rotate(90deg)}
@@ -2376,6 +2430,7 @@ window.__ModuleLoader__.load({
 .dsh-ssh-pop-section .dsh-ssh-kv-label{width:58px;flex:none}
 .dsh-ssh-pop-foot{display:flex;gap:8px;flex-wrap:wrap;padding-top:2px}
 .dsh-ssh-pop-foot .dsh-ssh-btn{height:28px;font-size:11px;padding:0 10px}
+.dsh-ssh-pop-dismiss{margin-left:auto}
 
 /* ------------------------------- responsive ------------------------------ */
 @media (max-width:820px){.dsh-ssh-columns{grid-template-columns:1fr}.dsh-ssh-page{padding:20px 16px 32px}.dsh-ssh-thead,.dsh-ssh-trow{grid-template-columns:22px minmax(76px,1fr) minmax(110px,1.2fr) 66px 50px auto}.dsh-ssh-thead .dsh-ssh-tcell-tags,.dsh-ssh-trow .dsh-ssh-tcell-tags{display:none}}
